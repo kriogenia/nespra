@@ -1,5 +1,6 @@
 use std::{fmt, str::FromStr};
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::error::DocumentIdError;
@@ -137,6 +138,32 @@ impl DocumentId {
     /// Part of the identifier chosen by the user, the last one.
     pub fn user_id(&self) -> &str {
         &self.user_id
+    }
+
+    /// URL of the document in the `/document/v1` API, under the base URL of the client.
+    /// Each part is a path segment of its own, so characters like `/` are escaped.
+    pub(crate) fn url(&self, base: &Url) -> Url {
+        let mut url = base.clone();
+        let number;
+
+        let group: &[&str] = match &self.group {
+            None => &["docid"],
+            Some(Group::Number(n)) => {
+                number = n.to_string();
+                &["number", &number]
+            }
+            Some(Group::Name(name)) => &["group", name],
+        };
+
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments
+                .pop_if_empty()
+                .extend(["document", "v1", &self.namespace, &self.doctype])
+                .extend(group)
+                .push(&self.user_id);
+        }
+
+        url
     }
 }
 
@@ -302,5 +329,44 @@ mod test {
         assert_eq!(json, r#""id:music:song:n=42:a""#);
         assert_eq!(serde_json::from_str::<DocumentId>(&json).unwrap(), id);
         assert!(serde_json::from_str::<DocumentId>(r#""nope""#).is_err());
+    }
+
+    fn url(base: &str, id: &str) -> String {
+        parse(id).url(&Url::parse(base).unwrap()).to_string()
+    }
+
+    #[test]
+    fn test_url() {
+        let base = "http://localhost:8080";
+        assert_eq!(
+            url(base, "id:music:song::a"),
+            "http://localhost:8080/document/v1/music/song/docid/a"
+        );
+        assert_eq!(
+            url(base, "id:music:song:n=42:a"),
+            "http://localhost:8080/document/v1/music/song/number/42/a"
+        );
+        assert_eq!(
+            url(base, "id:music:song:g=elvis:a"),
+            "http://localhost:8080/document/v1/music/song/group/elvis/a"
+        );
+    }
+
+    #[test]
+    fn test_url_escapes_each_part() {
+        assert_eq!(
+            url("http://localhost:8080", "id:music:song::a/b?c#d e%"),
+            "http://localhost:8080/document/v1/music/song/docid/a%2Fb%3Fc%23d%20e%25"
+        );
+    }
+
+    #[test]
+    fn test_url_under_a_path() {
+        for base in ["http://proxy/vespa", "http://proxy/vespa/"] {
+            assert_eq!(
+                url(base, "id:music:song::a"),
+                "http://proxy/vespa/document/v1/music/song/docid/a"
+            );
+        }
     }
 }
