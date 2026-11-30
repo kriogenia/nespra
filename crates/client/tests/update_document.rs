@@ -257,3 +257,55 @@ async fn test_update_a_missing_document_in_vespa() {
     created.unwrap();
     assert_eq!(created_title, Some(json!("Created")));
 }
+
+#[cfg(feature = "request-models")]
+mod builder {
+    use nespra::document::Update;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn test_update_with_the_builder() {
+        let mock = Mock::start(vec![Reply::json(200, UPDATED)]).await;
+        let vespa = mock.builder().build().unwrap();
+
+        let update = Update::new()
+            .assign("title", "Love Me Tender")
+            .increment("plays", 1);
+        vespa
+            .update_document(&id("id:music:song::a"), &update)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            serde_json::from_slice::<Value>(&mock.received()[0].body).unwrap(),
+            json!({"fields": operations()})
+        );
+    }
+
+    const BUILDER_PROBE: &str = "nespra-update-builder-probe";
+
+    #[ignore]
+    #[tokio::test]
+    async fn test_update_with_the_builder_in_vespa() {
+        let vespa = local();
+        let upsert = UpdateOptions::new().create(true);
+        let update = Update::new()
+            .assign("title", "Built")
+            .assign("id", BUILDER_PROBE);
+
+        let created = vespa
+            .update_document_with(&probe(BUILDER_PROBE), &update, &upsert)
+            .await;
+        let cleared = vespa
+            .update_document(&probe(BUILDER_PROBE), &Update::new().clear("title"))
+            .await;
+        let document: Option<Document<Value>> =
+            vespa.get_document(&probe(BUILDER_PROBE)).await.unwrap();
+        remove_probe(BUILDER_PROBE).await;
+
+        created.unwrap();
+        cleared.unwrap();
+        assert_eq!(document.unwrap().fields, json!({"id": BUILDER_PROBE}));
+    }
+}

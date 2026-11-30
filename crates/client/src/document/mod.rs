@@ -5,10 +5,15 @@
 //! client.
 
 mod id;
+#[cfg(feature = "request-models")]
+mod operations;
 mod put;
 mod update;
 
 pub use id::*;
+#[cfg(feature = "request-models")]
+#[cfg_attr(docsrs, doc(cfg(feature = "request-models")))]
+pub use operations::*;
 pub use put::*;
 pub use update::*;
 

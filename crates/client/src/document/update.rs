@@ -73,7 +73,8 @@ impl Vespa {
     ///
     /// The fields hold the [update operations](https://docs.vespa.ai/en/reference/document-json-format.html#update)
     /// by field name, like `{"title": {"assign": "Love Me Tender"}, "plays": {"increment": 1}}`.
-    /// Any serializable value with that shape is accepted.
+    /// Any serializable value with that shape is accepted, like a `json!` object or the
+    /// `Update` builder of the `request-models` feature.
     ///
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -84,6 +85,17 @@ impl Vespa {
     /// let id: DocumentId = "id:music:song::love-me-tender".parse()?;
     /// let operations = json!({"title": {"assign": "Love Me Tender"}, "plays": {"increment": 1}});
     /// vespa.update_document(&id, &operations).await?;
+    ///
+    /// // The same with the builder of the `request-models` feature
+    /// # #[cfg(feature = "request-models")]
+    /// # {
+    /// use nespra::document::Update;
+    ///
+    /// let update = Update::new()
+    ///     .assign("title", "Love Me Tender")
+    ///     .increment("plays", 1);
+    /// vespa.update_document(&id, &update).await?;
+    /// # }
     /// # Ok(())
     /// # }
     /// ```
