@@ -1,4 +1,6 @@
-use std::time::Duration;
+use std::{future::Future, time::Duration};
+
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 /// Retry behaviour for failed requests.
 ///
@@ -57,6 +59,58 @@ impl RetryPolicy {
     }
 }
 
+impl RetryPolicy {
+    /// Runs the attempts until one succeeds, fails with an error that is not retryable,
+    /// or the policy runs out of attempts, waiting between them.
+    pub(crate) async fn run<T, E, F, Fut>(
+        &self,
+        is_retryable: impl Fn(&E) -> bool,
+        mut attempt: F,
+    ) -> Result<T, E>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, Failure<E>>>,
+    {
+        let mut number = 1;
+        loop {
+            match attempt().await {
+                Err(failure) if number < self.max_attempts && is_retryable(&failure.error) => {
+                    tokio::time::sleep(self.backoff(number - 1, failure.retry_after)).await;
+                    number += 1;
+                }
+                result => return result.map_err(|failure| failure.error),
+            }
+        }
+    }
+}
+
+/// Failed attempt, with the wait requested by the server if any.
+pub(crate) struct Failure<E> {
+    pub(crate) error: E,
+    pub(crate) retry_after: Option<Duration>,
+}
+
+impl<E> From<E> for Failure<E> {
+    fn from(error: E) -> Self {
+        Failure {
+            error,
+            retry_after: None,
+        }
+    }
+}
+
+/// Reads a `Retry-After` header expressed in seconds, the date form is ignored.
+pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    headers
+        .get(RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .map(Duration::from_secs)
+}
+
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
@@ -92,6 +146,25 @@ mod test {
             policy.backoff(0, Some(Duration::from_secs(60))),
             Duration::from_secs(5)
         );
+    }
+
+    fn headers(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, value.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn test_retry_after_in_seconds() {
+        assert_eq!(retry_after(&headers("3")), Some(Duration::from_secs(3)));
+        assert_eq!(retry_after(&headers(" 10 ")), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn test_retry_after_ignores_other_forms() {
+        assert_eq!(retry_after(&headers("Wed, 21 Oct 2026 07:28:00 GMT")), None);
+        assert_eq!(retry_after(&headers("soon")), None);
+        assert_eq!(retry_after(&HeaderMap::new()), None);
     }
 
     #[test]

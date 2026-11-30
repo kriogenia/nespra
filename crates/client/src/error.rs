@@ -57,6 +57,58 @@ impl SearchError {
     }
 }
 
+/// Errors of the requests to the document API.
+#[derive(Error, Debug)]
+#[non_exhaustive]
+pub enum DocumentError {
+    /// Error triggered while building and sending the HTTP request, such as a connection
+    /// error or invalid certificates.
+    #[error("{0}")]
+    Request(reqwest::Error),
+
+    /// Error triggered while reading the HTTP response.
+    #[error("{0}")]
+    Response(reqwest::Error),
+
+    /// Error encoding the request body or decoding the response body.
+    #[error(transparent)]
+    Codec(#[from] CodecError),
+
+    /// Error reported by Vespa, with its message. For example an unknown document type
+    /// or content cluster, or an invalid field set.
+    #[error("Vespa failed with {status}: {message}")]
+    Vespa {
+        /// Status code of the response.
+        status: http::StatusCode,
+        /// Message of Vespa explaining the error.
+        message: String,
+    },
+
+    /// Non-successful HTTP status whose body is not a Vespa error response.
+    /// Usually comes from a proxy, a load balancer or an overloaded container.
+    #[error("Unexpected HTTP status {status}")]
+    Status {
+        /// Status code of the response.
+        status: http::StatusCode,
+        /// Raw body of the response.
+        body: Vec<u8>,
+    },
+}
+
+impl DocumentError {
+    /// Whether repeating the request can succeed: connection failures, and HTTP 429, 502,
+    /// 503 and 504, which Vespa also answers when it is overloaded.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            DocumentError::Request(e) => !e.is_builder() && !e.is_timeout() && !e.is_redirect(),
+            DocumentError::Vespa { status, .. } | DocumentError::Status { status, .. } => {
+                matches!(status.as_u16(), 429 | 502..=504)
+            }
+            DocumentError::Response(_) | DocumentError::Codec(_) => false,
+        }
+    }
+}
+
 /// Errors encoding request bodies or decoding response bodies.
 #[derive(Error, Debug)]
 #[non_exhaustive]
@@ -87,6 +139,23 @@ impl ParseError {
             kind,
             value: value.to_string(),
             expected,
+        }
+    }
+}
+
+/// A string that is not a valid [`DocumentId`](crate::document::DocumentId).
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[error("Invalid document id {id:?}: {reason}")]
+pub struct DocumentIdError {
+    id: String,
+    reason: String,
+}
+
+impl DocumentIdError {
+    pub(crate) fn new(id: &str, reason: String) -> Self {
+        Self {
+            id: id.to_string(),
+            reason,
         }
     }
 }
@@ -171,6 +240,22 @@ mod test {
         };
         errors.extend(transient);
         assert!(SearchError::Vespa(errors).is_retryable());
+    }
+
+    #[test]
+    fn test_retryable_document_errors() {
+        for code in [429, 502, 503, 504] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let message = "overloaded".to_string();
+            assert!(DocumentError::Vespa { status, message }.is_retryable());
+            let body = Vec::new();
+            assert!(DocumentError::Status { status, body }.is_retryable());
+        }
+        for code in [400, 404, 412, 500] {
+            let status = StatusCode::from_u16(code).unwrap();
+            let message = "failed".to_string();
+            assert!(!DocumentError::Vespa { status, message }.is_retryable());
+        }
     }
 
     #[test]

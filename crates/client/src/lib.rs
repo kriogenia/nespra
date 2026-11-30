@@ -17,6 +17,7 @@ use reqwest::{Client, ClientBuilder, Identity, Url};
 
 use crate::error::{BuildError, ParseError};
 
+pub mod document;
 pub mod error;
 mod format;
 mod retry;
@@ -43,6 +44,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub struct Vespa {
     client: Client,
+    url: Url,
     search_url: String,
     format: Format,
     retry: RetryPolicy,
@@ -65,9 +67,11 @@ impl Vespa {
     ///
     /// Fails if the URL is not a valid `http` or `https` URL.
     pub fn with_client(url: impl Into<String>, client: Client) -> Result<Self, BuildError> {
+        let (url, search_url) = urls(url.into())?;
         Ok(Vespa {
             client,
-            search_url: search_url(url.into())?,
+            url,
+            search_url,
             format: Format::default(),
             retry: RetryPolicy::default(),
         })
@@ -79,8 +83,8 @@ impl Vespa {
     }
 }
 
-/// Validates the base URL and returns the one of the search endpoint.
-fn search_url(url: String) -> Result<String, BuildError> {
+/// Validates the base URL and returns it parsed, with the URL of the search endpoint.
+fn urls(url: String) -> Result<(Url, String), BuildError> {
     let invalid = |reason: &str| BuildError::InvalidUrl {
         url: url.clone(),
         reason: reason.to_string(),
@@ -92,7 +96,8 @@ fn search_url(url: String) -> Result<String, BuildError> {
     if parsed.host_str().is_none() {
         return Err(invalid("the URL has no host"));
     }
-    Ok(format!("{}/search/", url.trim_end_matches('/')))
+    let search_url = format!("{}/search/", url.trim_end_matches('/'));
+    Ok((parsed, search_url))
 }
 
 /// Builder of [`Vespa`] clients. The errors of its methods are reported by [`build`](Self::build).
@@ -238,7 +243,7 @@ impl VespaBuilder {
         if let Some(error) = self.error {
             return Err(error);
         }
-        let search_url = search_url(self.url)?;
+        let (url, search_url) = urls(self.url)?;
 
         let client = self
             .client
@@ -251,6 +256,7 @@ impl VespaBuilder {
 
         Ok(Vespa {
             client,
+            url,
             search_url,
             format: self.format,
             retry: self.retry,

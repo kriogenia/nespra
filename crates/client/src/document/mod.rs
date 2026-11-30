@@ -1,0 +1,198 @@
+//! Set of functions and models to read and write documents using the
+//! [`/document/v1`](https://docs.vespa.ai/en/reference/document-v1-api-reference.html) API.
+//!
+//! The document API always answers in JSON, whatever the [`Format`] of the
+//! client.
+
+mod id;
+
+pub use id::*;
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use reqwest::{RequestBuilder, StatusCode, header::ACCEPT};
+use serde::{Deserialize, de::DeserializeOwned};
+
+use crate::{
+    Format, RetryPolicy, Vespa,
+    error::DocumentError,
+    retry::{Failure, retry_after},
+};
+
+/// A document read from Vespa, with its fields decoded as `T`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[non_exhaustive]
+pub struct Document<T> {
+    /// Identifier of the document.
+    pub id: DocumentId,
+    /// Fields of the document, only the ones of the field set when one is requested.
+    pub fields: T,
+}
+
+/// Options for a single read, see [`Vespa::get_document_with`].
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct GetOptions {
+    /// Fields to return, like `doc:title,body`, `[document]` or `[id]`. All the fields of
+    /// the document by default.
+    pub field_set: Option<String>,
+    /// Content cluster to read from, needed when there are several.
+    pub cluster: Option<String>,
+    /// Overrides the client timeout for this call only.
+    pub timeout: Option<Duration>,
+    /// Overrides the retry policy for this call only.
+    pub retry: Option<RetryPolicy>,
+}
+
+impl GetOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fields to return, see the
+    /// [field sets](https://docs.vespa.ai/en/reference/document-field-sets.html) of Vespa.
+    pub fn field_set(mut self, field_set: impl Into<String>) -> Self {
+        self.field_set = Some(field_set.into());
+        self
+    }
+
+    /// Content cluster to read from, needed when there are several.
+    pub fn cluster(mut self, cluster: impl Into<String>) -> Self {
+        self.cluster = Some(cluster.into());
+        self
+    }
+
+    /// Overrides the client timeout for this call only.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Overrides the retry policy for this call only.
+    pub fn retry(mut self, retry: RetryPolicy) -> Self {
+        self.retry = Some(retry);
+        self
+    }
+}
+
+impl Vespa {
+    /// Reads a document, `None` if it does not exist.
+    ///
+    /// The fields are decoded as `T`, which can be a struct of the schema or a generic
+    /// `serde_json::Value`. Transient failures are retried following the retry policy, see
+    /// [`DocumentError::is_retryable`].
+    ///
+    /// ```no_run
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// use nespra::{Vespa, document::DocumentId};
+    /// use serde_json::Value;
+    ///
+    /// let vespa = Vespa::new("http://localhost:8080")?;
+    /// let id: DocumentId = "id:music:song::love-me-tender".parse()?;
+    /// if let Some(song) = vespa.get_document::<Value>(&id).await? {
+    ///     println!("{}", song.fields["title"]);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Any of [`DocumentError`]. A failure explained by Vespa, like an unknown document
+    /// type, is reported as [`DocumentError::Vespa`].
+    pub async fn get_document<T: DeserializeOwned>(
+        &self,
+        id: &DocumentId,
+    ) -> Result<Option<Document<T>>, DocumentError> {
+        self.get_document_with(id, &GetOptions::default()).await
+    }
+
+    /// Same as [`Vespa::get_document`] with options that apply to this call only.
+    pub async fn get_document_with<T: DeserializeOwned>(
+        &self,
+        id: &DocumentId,
+        options: &GetOptions,
+    ) -> Result<Option<Document<T>>, DocumentError> {
+        let policy = options.retry.unwrap_or(self.retry);
+        policy
+            .run(DocumentError::is_retryable, || self.get_once(id, options))
+            .await
+    }
+
+    async fn get_once<T: DeserializeOwned>(
+        &self,
+        id: &DocumentId,
+        options: &GetOptions,
+    ) -> Result<Option<Document<T>>, Failure<DocumentError>> {
+        let mut url = id.url(&self.url);
+
+        {
+            let mut query = url.query_pairs_mut();
+            if let Some(field_set) = &options.field_set {
+                query.append_pair("fieldSet", field_set);
+            }
+            if let Some(cluster) = &options.cluster {
+                query.append_pair("cluster", cluster);
+            }
+        }
+
+        if url.query() == Some("") {
+            url.set_query(None);
+        }
+
+        let mut request = self.client.get(url);
+        if let Some(timeout) = options.timeout {
+            request = request.timeout(timeout);
+        }
+
+        let (status, retry_after, body) = send(request).await?;
+        let failure = |error| Failure { error, retry_after };
+
+        if status.is_success() {
+            return Format::Json
+                .decode(&body)
+                .map(Some)
+                .map_err(|e| failure(e.into()));
+        }
+
+        match serde_json::from_slice::<ErrorBody>(&body) {
+            // Vespa answers a missing document with its id and no message
+            Ok(ErrorBody {
+                id: Some(_),
+                message: None,
+            }) if status == StatusCode::NOT_FOUND => Ok(None),
+            Ok(ErrorBody {
+                message: Some(message),
+                ..
+            }) => Err(failure(DocumentError::Vespa { status, message })),
+            _ => Err(failure(DocumentError::Status {
+                status,
+                body: body.to_vec(),
+            })),
+        }
+    }
+}
+
+/// Body of an unsuccessful response, only with the fields of interest.
+#[derive(Deserialize)]
+struct ErrorBody {
+    id: Option<String>,
+    message: Option<String>,
+}
+
+/// Sends the request once asking for JSON and reads the whole body, whatever the status.
+async fn send(
+    request: RequestBuilder,
+) -> Result<(StatusCode, Option<Duration>, Bytes), DocumentError> {
+    let response = request
+        .header(ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(DocumentError::Request)?;
+
+    let status = response.status();
+    let retry_after = retry_after(response.headers());
+    let body = response.bytes().await.map_err(DocumentError::Response)?;
+    Ok((status, retry_after, body))
+}
