@@ -5,13 +5,15 @@
 //! client.
 
 mod id;
+mod put;
 
 pub use id::*;
+pub use put::*;
 
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::{RequestBuilder, StatusCode, header::ACCEPT};
+use reqwest::{RequestBuilder, StatusCode, Url, header::ACCEPT};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
@@ -125,22 +127,13 @@ impl Vespa {
         id: &DocumentId,
         options: &GetOptions,
     ) -> Result<Option<Document<T>>, Failure<DocumentError>> {
-        let mut url = id.url(&self.url);
-
-        {
-            let mut query = url.query_pairs_mut();
-            if let Some(field_set) = &options.field_set {
-                query.append_pair("fieldSet", field_set);
-            }
-            if let Some(cluster) = &options.cluster {
-                query.append_pair("cluster", cluster);
-            }
-        }
-
-        if url.query() == Some("") {
-            url.set_query(None);
-        }
-
+        let url = with_query(
+            id.url(&self.url),
+            [
+                ("fieldSet", options.field_set.as_deref()),
+                ("cluster", options.cluster.as_deref()),
+            ],
+        );
         let mut request = self.client.get(url);
         if let Some(timeout) = options.timeout {
             request = request.timeout(timeout);
@@ -156,21 +149,52 @@ impl Vespa {
                 .map_err(|e| failure(e.into()));
         }
 
-        match serde_json::from_slice::<ErrorBody>(&body) {
-            // Vespa answers a missing document with its id and no message
-            Ok(ErrorBody {
+        // Vespa answers a missing document with its id and no message
+        if status == StatusCode::NOT_FOUND
+            && let Ok(ErrorBody {
                 id: Some(_),
                 message: None,
-            }) if status == StatusCode::NOT_FOUND => Ok(None),
-            Ok(ErrorBody {
-                message: Some(message),
-                ..
-            }) => Err(failure(DocumentError::Vespa { status, message })),
-            _ => Err(failure(DocumentError::Status {
-                status,
-                body: body.to_vec(),
-            })),
+            }) = serde_json::from_slice(&body)
+        {
+            return Ok(None);
         }
+
+        Err(failure(error(status, &body)))
+    }
+}
+
+/// Adds the parameters with a value to the query of the URL.
+fn with_query<'a>(
+    mut url: Url,
+    parameters: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> Url {
+    let mut parameters = parameters
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .peekable();
+    if parameters.peek().is_some() {
+        url.query_pairs_mut().extend_pairs(parameters);
+    }
+    url
+}
+
+/// Error of an unsuccessful response.
+fn error(status: StatusCode, body: &[u8]) -> DocumentError {
+    match serde_json::from_slice::<ErrorBody>(body) {
+        Ok(ErrorBody {
+            message: Some(message),
+            ..
+        }) if status == StatusCode::PRECONDITION_FAILED => {
+            DocumentError::ConditionNotMet { message }
+        }
+        Ok(ErrorBody {
+            message: Some(message),
+            ..
+        }) => DocumentError::Vespa { status, message },
+        _ => DocumentError::Status {
+            status,
+            body: body.to_vec(),
+        },
     }
 }
 

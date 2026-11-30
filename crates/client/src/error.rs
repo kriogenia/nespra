@@ -84,6 +84,14 @@ pub enum DocumentError {
         message: String,
     },
 
+    /// The test-and-set condition of the request did not match the document, so it was not
+    /// written. Vespa answers it with HTTP 412.
+    #[error("The condition did not match the document: {message}")]
+    ConditionNotMet {
+        /// Message of Vespa explaining the error.
+        message: String,
+    },
+
     /// Non-successful HTTP status whose body is not a Vespa error response.
     /// Usually comes from a proxy, a load balancer or an overloaded container.
     #[error("Unexpected HTTP status {status}")]
@@ -104,7 +112,9 @@ impl DocumentError {
             DocumentError::Vespa { status, .. } | DocumentError::Status { status, .. } => {
                 matches!(status.as_u16(), 429 | 502..=504)
             }
-            DocumentError::Response(_) | DocumentError::Codec(_) => false,
+            DocumentError::Response(_)
+            | DocumentError::Codec(_)
+            | DocumentError::ConditionNotMet { .. } => false,
         }
     }
 }
