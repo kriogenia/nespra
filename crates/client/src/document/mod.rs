@@ -6,9 +6,11 @@
 
 mod id;
 mod put;
+mod update;
 
 pub use id::*;
 pub use put::*;
+pub use update::*;
 
 use std::time::Duration;
 
@@ -160,6 +162,26 @@ impl Vespa {
         }
 
         Err(failure(error(status, &body)))
+    }
+}
+
+/// Sends a write request, like a put or an update, failing if Vespa does not accept it.
+async fn write(
+    request: RequestBuilder,
+    timeout: Option<Duration>,
+) -> Result<(), Failure<DocumentError>> {
+    let request = match timeout {
+        Some(timeout) => request.timeout(timeout),
+        None => request,
+    };
+    let (status, retry_after, body) = send(request).await?;
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(Failure {
+            error: error(status, &body),
+            retry_after,
+        })
     }
 }
 

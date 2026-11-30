@@ -3,7 +3,7 @@ use std::time::Duration;
 use reqwest::header::CONTENT_TYPE;
 use serde::Serialize;
 
-use super::{DocumentId, error, send, with_query};
+use super::{DocumentId, with_query, write};
 use crate::{RetryPolicy, Vespa, error::DocumentError, format::encode_request, retry::Failure};
 
 /// Options for a single write of a whole document, see [`Vespa::put_document_with`].
@@ -122,23 +122,11 @@ impl Vespa {
                 ("route", options.route.as_deref()),
             ],
         );
-        let mut request = self
+        let request = self
             .client
             .post(url)
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_vec());
-        if let Some(timeout) = options.timeout {
-            request = request.timeout(timeout);
-        }
-
-        let (status, retry_after, body) = send(request).await?;
-        if status.is_success() {
-            Ok(())
-        } else {
-            Err(Failure {
-                error: error(status, &body),
-                retry_after,
-            })
-        }
+        write(request, options.timeout).await
     }
 }
