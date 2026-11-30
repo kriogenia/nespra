@@ -17,6 +17,7 @@ use reqwest::{Client, ClientBuilder, Identity, Url};
 
 use crate::error::{BuildError, ParseError};
 
+pub mod document;
 pub mod error;
 mod format;
 mod retry;

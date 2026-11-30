@@ -91,6 +91,23 @@ impl ParseError {
     }
 }
 
+/// A string that is not a valid [`DocumentId`](crate::document::DocumentId).
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[error("Invalid document id {id:?}: {reason}")]
+pub struct DocumentIdError {
+    id: String,
+    reason: String,
+}
+
+impl DocumentIdError {
+    pub(crate) fn new(id: &str, reason: String) -> Self {
+        Self {
+            id: id.to_string(),
+            reason,
+        }
+    }
+}
+
 /// Errors building a [`Vespa`](crate::Vespa) client.
 #[derive(Error, Debug)]
 #[non_exhaustive]
