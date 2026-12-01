@@ -1,5 +1,13 @@
-use std::{marker::PhantomData, time::Duration};
+use std::{
+    fmt,
+    future::{Future, poll_fn},
+    pin::Pin,
+    task::{Context, Poll, ready},
+    time::Duration,
+    vec,
+};
 
+use futures_core::{FusedStream, Stream};
 use reqwest::Url;
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -109,7 +117,7 @@ pub struct VisitPage<T> {
 impl Vespa {
     /// Reads the first page of the documents of a type, see [`Vespa::visit_documents_with`]
     /// to filter them or get the next pages, or [`Vespa::document_visitor`] to go through
-    /// all of them.
+    /// all of them as a stream.
     ///
     /// # Errors
     ///
@@ -162,33 +170,38 @@ impl Vespa {
         options: &VisitOptions,
     ) -> Result<VisitPage<T>, DocumentError> {
         let url = visit_url(&self.url, namespace, doctype, options);
-        let policy = options.retry.unwrap_or(self.retry);
-        policy
-            .run(DocumentError::is_retryable, || {
-                self.visit_once(url.clone(), options.timeout)
-            })
-            .await
+        self.visit_page(url, options.timeout, options.retry).await
     }
 
-    /// Goes through all the documents of a type, a page at a time, see [`Visitor`].
+    /// Goes through all the documents of a type following the continuations, see
+    /// [`Visitor`].
     ///
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// use futures::TryStreamExt;
     /// use nespra::{Vespa, document::VisitOptions};
     /// use serde_json::Value;
     ///
     /// let vespa = Vespa::new("http://localhost:8080")?;
     /// let options = VisitOptions::new().field_set("[id]");
-    /// let mut visitor = vespa.document_visitor::<Value>("music", "song", options);
-    /// while let Some(page) = visitor.next_page().await? {
-    ///     for song in page.documents {
-    ///         println!("{}", song.id);
-    ///     }
+    ///
+    /// // A page at a time
+    /// let mut visitor = vespa.document_visitor::<Value>("music", "song", options.clone());
+    /// while let Some(page) = visitor.try_next().await? {
+    ///     println!("{} songs", page.documents.len());
+    /// }
+    ///
+    /// // A document at a time
+    /// let mut songs = vespa
+    ///     .document_visitor::<Value>("music", "song", options)
+    ///     .documents();
+    /// while let Some(song) = songs.try_next().await? {
+    ///     println!("{}", song.id);
     /// }
     /// # Ok(())
     /// # }
     /// ```
-    pub fn document_visitor<T: DeserializeOwned>(
+    pub fn document_visitor<T: DeserializeOwned + Send + 'static>(
         &self,
         namespace: impl Into<String>,
         doctype: impl Into<String>,
@@ -200,8 +213,22 @@ impl Vespa {
             doctype: doctype.into(),
             options,
             done: false,
-            documents: PhantomData,
+            pending: None,
         }
+    }
+
+    async fn visit_page<T: DeserializeOwned>(
+        &self,
+        url: Url,
+        timeout: Option<Duration>,
+        retry: Option<RetryPolicy>,
+    ) -> Result<VisitPage<T>, DocumentError> {
+        let policy = retry.unwrap_or(self.retry);
+        policy
+            .run(DocumentError::is_retryable, || {
+                self.visit_once(url.clone(), timeout)
+            })
+            .await
     }
 
     async fn visit_once<T: DeserializeOwned>(
@@ -223,58 +250,61 @@ impl Vespa {
     }
 }
 
+/// Request of a page in flight.
+type PageFuture<T> = Pin<Box<dyn Future<Output = Result<VisitPage<T>, DocumentError>> + Send>>;
+
 /// Goes through all the documents of a visit a page at a time, following the
 /// continuations, see [`Vespa::document_visitor`].
 ///
-/// A failed page can be asked for again with [`Visitor::next_page`], or the visit resumed
-/// later from [`Visitor::continuation`].
-#[derive(Debug, Clone)]
+/// It is a [`Stream`] of pages, to use with the adapters of
+/// [`futures`](https://docs.rs/futures) like `try_next` or `try_collect`, and
+/// [`Visitor::documents`] turns it into a stream of documents.
+///
+/// A failed page does not end the visit: the next poll asks for the same page again,
+/// following the retry policy of each page. The visit can also be resumed later, from
+/// [`Visitor::continuation`].
 pub struct Visitor<T> {
     vespa: Vespa,
     namespace: String,
     doctype: String,
     options: VisitOptions,
     done: bool,
-    documents: PhantomData<fn() -> T>,
+    pending: Option<PageFuture<T>>,
 }
 
-impl<T: DeserializeOwned> Visitor<T> {
-    /// Reads the next page, `None` when the visit is complete.
+impl<T: DeserializeOwned + Send + 'static> Visitor<T> {
+    /// Reads the next page, `None` when the visit is complete. The same as `try_next` of
+    /// the stream, without importing its trait.
     ///
     /// # Errors
     ///
     /// Any of [`DocumentError`], the visit stays where it was.
     pub async fn next_page(&mut self) -> Result<Option<VisitPage<T>>, DocumentError> {
-        if self.done {
-            return Ok(None);
-        }
-        let page: VisitPage<T> = self
-            .vespa
-            .visit_documents_with(&self.namespace, &self.doctype, &self.options)
-            .await?;
-        match &page.continuation {
-            Some(continuation) => self.options.continuation = Some(continuation.clone()),
-            None => self.done = true,
-        }
-        Ok(Some(page))
+        poll_fn(|cx| Pin::new(&mut *self).poll_next(cx))
+            .await
+            .transpose()
     }
 
-    /// Reads all the remaining documents. They are all kept in memory, prefer
-    /// [`Visitor::next_page`] for many documents.
-    ///
-    /// # Errors
-    ///
-    /// Any of [`DocumentError`], losing the documents read until then.
-    pub async fn collect(mut self) -> Result<Vec<Document<T>>, DocumentError> {
-        let mut documents = Vec::new();
-        while let Some(page) = self.next_page().await? {
-            documents.extend(page.documents);
+    /// Turns the visitor into a stream of documents, from the remaining pages.
+    pub fn documents(self) -> Documents<T> {
+        Documents {
+            visitor: self,
+            page: Vec::new().into_iter(),
         }
-        Ok(documents)
     }
 
+    fn request(&self) -> PageFuture<T> {
+        let vespa = self.vespa.clone();
+        let url = visit_url(&vespa.url, &self.namespace, &self.doctype, &self.options);
+        let (timeout, retry) = (self.options.timeout, self.options.retry);
+        Box::pin(async move { vespa.visit_page(url, timeout, retry).await })
+    }
+}
+
+impl<T> Visitor<T> {
     /// Token where the visit continues, to resume it later with
-    /// [`VisitOptions::continuation`]. `None` before the first page and once complete.
+    /// [`VisitOptions::continuation`]. The one of the options before the first page, and
+    /// `None` once complete.
     pub fn continuation(&self) -> Option<&str> {
         if self.done {
             None
@@ -286,6 +316,105 @@ impl<T: DeserializeOwned> Visitor<T> {
     /// Whether the visit is complete.
     pub fn is_done(&self) -> bool {
         self.done
+    }
+}
+
+// The page in flight is boxed, nothing is pinned in place
+impl<T> Unpin for Visitor<T> {}
+
+impl<T: DeserializeOwned + Send + 'static> Stream for Visitor<T> {
+    type Item = Result<VisitPage<T>, DocumentError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(None);
+        }
+        if this.pending.is_none() {
+            this.pending = Some(this.request());
+        }
+        let Some(pending) = &mut this.pending else {
+            unreachable!("a page is requested above");
+        };
+        let result = ready!(pending.as_mut().poll(cx));
+        this.pending = None;
+
+        if let Ok(page) = &result {
+            match &page.continuation {
+                Some(continuation) => this.options.continuation = Some(continuation.clone()),
+                None => this.done = true,
+            }
+        }
+        Poll::Ready(Some(result))
+    }
+}
+
+impl<T: DeserializeOwned + Send + 'static> FusedStream for Visitor<T> {
+    fn is_terminated(&self) -> bool {
+        self.done
+    }
+}
+
+impl<T> fmt::Debug for Visitor<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Visitor")
+            .field("namespace", &self.namespace)
+            .field("doctype", &self.doctype)
+            .field("options", &self.options)
+            .field("done", &self.done)
+            .field("pending", &self.pending.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stream of the documents of a visit, see [`Visitor::documents`].
+///
+/// A failed page does not end the stream, the next poll asks for the same page again.
+pub struct Documents<T> {
+    visitor: Visitor<T>,
+    page: vec::IntoIter<Document<T>>,
+}
+
+impl<T> Documents<T> {
+    /// Whether the visit is complete, there can still be documents of the last page.
+    pub fn is_done(&self) -> bool {
+        self.visitor.is_done()
+    }
+}
+
+// Nothing is pinned in place
+impl<T> Unpin for Documents<T> {}
+
+impl<T: DeserializeOwned + Send + 'static> Stream for Documents<T> {
+    type Item = Result<Document<T>, DocumentError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        loop {
+            if let Some(document) = this.page.next() {
+                return Poll::Ready(Some(Ok(document)));
+            }
+            match ready!(Pin::new(&mut this.visitor).poll_next(cx)) {
+                Some(Ok(page)) => this.page = page.documents.into_iter(),
+                Some(Err(error)) => return Poll::Ready(Some(Err(error))),
+                None => return Poll::Ready(None),
+            }
+        }
+    }
+}
+
+impl<T: DeserializeOwned + Send + 'static> FusedStream for Documents<T> {
+    fn is_terminated(&self) -> bool {
+        self.visitor.is_done() && self.page.len() == 0
+    }
+}
+
+impl<T> fmt::Debug for Documents<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Documents")
+            .field("visitor", &self.visitor)
+            .field("buffered", &self.page.len())
+            .finish()
     }
 }
 

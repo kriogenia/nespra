@@ -3,6 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Mock, Reply};
+use futures::{StreamExt, TryStreamExt, stream::FusedStream};
 use nespra::{
     RetryPolicy, Vespa,
     document::{Group, VisitOptions},
@@ -96,7 +97,8 @@ async fn test_the_visitor_follows_the_continuations() {
     let options = VisitOptions::new().selection("true");
     let documents = vespa
         .document_visitor::<Value>("music", "song", options)
-        .collect()
+        .documents()
+        .try_collect::<Vec<_>>()
         .await
         .unwrap();
 
@@ -156,6 +158,66 @@ async fn test_a_failed_page_can_be_asked_again() {
 }
 
 #[tokio::test]
+async fn test_the_visitor_is_a_stream_of_pages() {
+    let mock = Mock::start(vec![page(&["a", "b"], Some("first")), page(&["c"], None)]).await;
+    let vespa = mock.builder().build().unwrap();
+
+    let visitor = vespa.document_visitor::<Value>("music", "song", VisitOptions::new());
+    let sizes: Vec<usize> = visitor
+        .map_ok(|page| page.documents.len())
+        .try_collect()
+        .await
+        .unwrap();
+
+    assert_eq!(sizes, [2, 1]);
+}
+
+#[tokio::test]
+async fn test_a_failed_page_does_not_end_the_streams() {
+    let mock = Mock::start(vec![
+        page(&["a"], Some("first")),
+        Reply::new(503, ""),
+        page(&["b"], None),
+    ])
+    .await;
+    let vespa = no_retries(&mock);
+    let mut documents = vespa
+        .document_visitor::<Value>("music", "song", VisitOptions::new())
+        .documents();
+
+    let mut results = Vec::new();
+    while let Some(result) = documents.next().await {
+        results.push(result.map(|document| document.id.to_string()));
+    }
+
+    assert!(matches!(&results[0], Ok(id) if id == "id:music:song::a"));
+    assert!(matches!(&results[1], Err(error) if error.is_retryable()));
+    assert!(matches!(&results[2], Ok(id) if id == "id:music:song::b"));
+    assert_eq!(results.len(), 3);
+    assert!(documents.is_terminated());
+    let received = mock.received();
+    assert_eq!(received[1].head, received[2].head);
+}
+
+#[tokio::test]
+async fn test_a_cancelled_page_is_not_requested_again() {
+    let mock = Mock::start(vec![page(&["a"], None)]).await;
+    let vespa = mock.builder().build().unwrap();
+    let mut visitor = vespa.document_visitor::<Value>("music", "song", VisitOptions::new());
+
+    // The first poll sends the request, the page in flight is kept for the next one
+    let first = tokio::time::timeout(Duration::from_nanos(1), visitor.next_page()).await;
+    let page = match first {
+        Ok(page) => page.unwrap(),
+        Err(_) => visitor.next_page().await.unwrap(),
+    };
+
+    assert_eq!(page.unwrap().documents.len(), 1);
+    assert!(visitor.is_terminated());
+    assert_eq!(mock.count(), 1);
+}
+
+#[tokio::test]
 async fn test_vespa_rejects_the_visit() {
     let mock = Mock::start(vec![Reply::json(
         400,
@@ -205,7 +267,8 @@ async fn ids(wanted: u32) -> Vec<String> {
         .wanted_document_count(wanted);
     let mut ids: Vec<String> = local()
         .document_visitor::<Value>("tutorial", "doc", options)
-        .collect()
+        .documents()
+        .try_collect::<Vec<_>>()
         .await
         .unwrap()
         .into_iter()
