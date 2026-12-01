@@ -5,7 +5,7 @@
 [![Docs.rs](https://img.shields.io/docsrs/nespra)](https://docs.rs/nespra)
 [![License](https://img.shields.io/crates/l/nespra.svg)](#license)
 
-Unofficial async Rust client for [Vespa](https://vespa.ai), the open-source search and big data serving engine. It supports the search API, with responses in CBOR (default) or JSON.
+Unofficial async Rust client for [Vespa](https://vespa.ai), the open-source search and big data serving engine. It supports the search API, with responses in CBOR (default) or JSON, and the document API to read, write and visit documents.
 
 > **Disclaimer:** nespra is an independent community project. It is not affiliated with, endorsed by, or sponsored by Vespa.ai. Vespa and related names are the property of their respective owners.
 
@@ -22,6 +22,31 @@ let response: Response<Value> = vespa
         "query": "Is statin use connected to breast cancer?",
     }))
     .await?;
+```
+
+### Documents
+
+```rust
+use futures::TryStreamExt;
+use nespra::document::{DocumentId, Update, VisitOptions};
+
+let id: DocumentId = "id:tutorial:doc::nespra".parse()?;
+vespa.put_document(&id, &json!({"title": "nespra"})).await?;
+
+// Partial updates, with a condition or as upserts through the options
+let update = Update::new().assign("body", "An async client for Vespa");
+vespa.update_document(&id, &update).await?;
+
+let document = vespa.get_document::<Value>(&id).await?; // None if it does not exist
+vespa.remove_document(&id).await?;
+
+// Visit all the documents of a type, a page or a document at a time
+let mut documents = vespa
+    .document_visitor::<Value>("tutorial", "doc", VisitOptions::new().selection("doc.title"))
+    .documents();
+while let Some(document) = documents.try_next().await? {
+    println!("{}", document.id);
+}
 ```
 
 ## Operational APIs
@@ -44,7 +69,7 @@ Releases are automated with [release-plz](https://release-plz.dev):
 2. After commits land on `main`, release-plz opens or updates a release PR that bumps the versions of the changed crates (`nespra`, `nespra_admin` and `lazyvespa`) and updates their `CHANGELOG.md`. When a crate depends on another one released in the same PR, like `lazyvespa` on `nespra`, the version it requires is updated too and they are published in order.
 3. Review and merge that PR. release-plz then tags the commit, creates the GitHub release and publishes the crate to crates.io.
 
-The commit types drive the version bump: `feat` is a minor bump, `fix` and other changes are a patch bump, and a `!` after the type or a `BREAKING CHANGE:` footer is a major bump (minor while below 1.0).
+The commit types drive the version bump: `feat` is a minor bump (also below 1.0, set with `features_always_increment_minor` in `release-plz.toml`), `fix` and other changes are a patch bump, and a `!` after the type or a `BREAKING CHANGE:` footer is a major bump (minor while below 1.0).
 
 ## Python package
 
