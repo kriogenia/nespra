@@ -163,17 +163,6 @@ async fn test_transient_failures_are_retried() {
 
 const PROBE: &str = "id:tutorial:doc::nespra-put-probe";
 
-/// Removes the document written by the test, the client does not remove documents yet.
-async fn remove_probe() {
-    nespra::reqwest::Client::new()
-        .delete("http://localhost:8080/document/v1/tutorial/doc/docid/nespra-put-probe")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-}
-
 #[ignore]
 #[tokio::test]
 async fn test_put_in_vespa() {
@@ -194,7 +183,7 @@ async fn test_put_in_vespa() {
         .put_document_with(&probe, &json!({"title": "Second"}), &met)
         .await;
     let document: Option<Document<Value>> = vespa.get_document(&probe).await.unwrap();
-    remove_probe().await;
+    vespa.remove_document(&probe).await.unwrap();
 
     assert!(
         matches!(error, DocumentError::ConditionNotMet { .. }),
