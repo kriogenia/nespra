@@ -12,6 +12,8 @@ use crate::{RetryPolicy, Vespa, error::DocumentError, format::encode_request, re
 pub struct PutOptions {
     /// Test-and-set condition: the document is only written if the one stored matches it.
     pub condition: Option<String>,
+    /// Whether to write the document when it does not exist, even with a condition.
+    pub create: bool,
     /// Route of the message in Vespa, the default one if not set.
     pub route: Option<String>,
     /// Overrides the client timeout for this call only.
@@ -27,10 +29,20 @@ impl PutOptions {
 
     /// Only writes the document if the one stored matches the
     /// [selection](https://docs.vespa.ai/en/reference/document-select-language.html), like
-    /// `music.year > 1950`. When it does not match, the put fails with
-    /// [`DocumentError::ConditionNotMet`].
+    /// `music.year > 1950`. When it does not match, or the document does not exist, the
+    /// put fails with [`DocumentError::ConditionNotMet`], see [`PutOptions::create`].
     pub fn condition(mut self, condition: impl Into<String>) -> Self {
         self.condition = Some(condition.into());
+        self
+    }
+
+    /// Writes the document when it does not exist, even if there is a
+    /// [condition](PutOptions::condition), which then only applies to a document that
+    /// exists. Without a condition a put always writes the document.
+    ///
+    /// With the condition `false`, it only writes documents that do not exist yet.
+    pub fn create(mut self, create: bool) -> Self {
+        self.create = create;
         self
     }
 
@@ -119,6 +131,7 @@ impl Vespa {
             id.url(&self.url),
             [
                 ("condition", options.condition.as_deref()),
+                ("create", options.create.then_some("true")),
                 ("route", options.route.as_deref()),
             ],
         );

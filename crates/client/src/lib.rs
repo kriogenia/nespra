@@ -2,11 +2,15 @@
 //!
 //! This is an independent community project, not affiliated with or endorsed by Vespa.ai.
 //!
+//! The [`Vespa`] client covers the [`search`] API and the [`document`] API to read, write
+//! and visit documents.
+//!
 //! # Features
 //!
-//! - `request-models` (default): helper models to build search requests.
+//! - `request-models` (default): helper models to build search requests and document
+//!   updates.
 //! - `gzip` (default): asks Vespa for gzip compressed responses and decompresses them.
-//! - `admin`: re-exports [`nespra_admin`](https://docs.rs/nespra_admin) as [`admin`], the
+//! - `admin`: re-exports [`nespra_admin`](https://docs.rs/nespra_admin) as `nespra::admin`, the
 //!   client of the operational APIs (health, application status...).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

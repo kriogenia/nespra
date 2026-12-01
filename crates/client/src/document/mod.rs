@@ -1,6 +1,47 @@
 //! Set of functions and models to read and write documents using the
 //! [`/document/v1`](https://docs.vespa.ai/en/reference/document-v1-api-reference.html) API.
 //!
+//! Documents are identified by a [`DocumentId`], like `id:music:song::love-me-tender`, and
+//! their fields can be any type that serializes or deserializes with serde, like a struct
+//! of the schema or a `serde_json::Value`.
+//!
+//! | Operation | Method | Options |
+//! |---|---|---|
+//! | Read a document | [`Vespa::get_document`] | [`GetOptions`] |
+//! | Write a whole document | [`Vespa::put_document`] | [`PutOptions`] |
+//! | Update some fields | [`Vespa::update_document`], with the `Update` builder of the `request-models` feature | [`UpdateOptions`] |
+//! | Remove a document | [`Vespa::remove_document`] | [`RemoveOptions`] |
+//! | Read a page of documents | [`Vespa::visit_documents`] | [`VisitOptions`] |
+//! | Go through all the documents | [`Vespa::document_visitor`], a stream of pages or documents | [`VisitOptions`] |
+//!
+//! Each method has a `_with` version that takes its options, like test-and-set
+//! conditions, and overrides of the timeout and the retry policy of the client for that
+//! call. Transient failures are retried following the retry policy, see
+//! [`DocumentError::is_retryable`](crate::error::DocumentError::is_retryable).
+//!
+//! ```no_run
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! use nespra::{Vespa, document::DocumentId};
+//! use serde::{Deserialize, Serialize};
+//!
+//! #[derive(Serialize, Deserialize)]
+//! struct Song {
+//!     title: String,
+//!     year: u16,
+//! }
+//!
+//! let vespa = Vespa::new("http://localhost:8080")?;
+//! let id: DocumentId = "id:music:song::love-me-tender".parse()?;
+//! let song = Song { title: "Love Me Tender".into(), year: 1956 };
+//!
+//! vespa.put_document(&id, &song).await?;
+//! if let Some(stored) = vespa.get_document::<Song>(&id).await? {
+//!     println!("{} ({})", stored.fields.title, stored.fields.year);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! The document API always answers in JSON, whatever the [`Format`] of the
 //! client.
 
