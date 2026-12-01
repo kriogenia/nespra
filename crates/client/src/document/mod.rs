@@ -10,6 +10,7 @@ mod operations;
 mod put;
 mod remove;
 mod update;
+mod visit;
 
 pub use id::*;
 #[cfg(feature = "request-models")]
@@ -18,6 +19,7 @@ pub use operations::*;
 pub use put::*;
 pub use remove::*;
 pub use update::*;
+pub use visit::*;
 
 use std::time::Duration;
 
