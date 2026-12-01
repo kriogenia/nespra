@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/kriogenia/nespra/compare/nespra-v0.2.0...nespra-v0.3.0) - 2026-12-01
+
+### Added
+
+- *(nespra)* visit document ([#40](https://github.com/kriogenia/nespra/pull/40))
+- *(nespra)* remove document ([#39](https://github.com/kriogenia/nespra/pull/39))
+- *(nespra)* update document ([#38](https://github.com/kriogenia/nespra/pull/38))
+- *(nespra)* put document ([#37](https://github.com/kriogenia/nespra/pull/37))
+- *(nespra)* get document ([#35](https://github.com/kriogenia/nespra/pull/35))
+
+### Other
+
+- *(nespra)* prepare release 0.3 ([#41](https://github.com/kriogenia/nespra/pull/41))
+
 ## [0.2.0](https://github.com/kriogenia/nespra/compare/nespra-v0.1.3...nespra-v0.2.0) - 2026-11-25
 
 ### Added
