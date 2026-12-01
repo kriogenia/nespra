@@ -8,6 +8,7 @@ mod id;
 #[cfg(feature = "request-models")]
 mod operations;
 mod put;
+mod remove;
 mod update;
 
 pub use id::*;
@@ -15,6 +16,7 @@ pub use id::*;
 #[cfg_attr(docsrs, doc(cfg(feature = "request-models")))]
 pub use operations::*;
 pub use put::*;
+pub use remove::*;
 pub use update::*;
 
 use std::time::Duration;
@@ -170,7 +172,8 @@ impl Vespa {
     }
 }
 
-/// Sends a write request, like a put or an update, failing if Vespa does not accept it.
+/// Sends a write request, like a put, an update or a removal, failing if Vespa does not
+/// accept it.
 async fn write(
     request: RequestBuilder,
     timeout: Option<Duration>,
