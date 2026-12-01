@@ -1643,6 +1643,8 @@ dependencies = [
  "bytes",
  "ciborium",
  "fastrand",
+ "futures",
+ "futures-core",
  "http",
  "nespra_admin",
  "reqwest",

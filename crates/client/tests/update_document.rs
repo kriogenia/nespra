@@ -169,17 +169,9 @@ async fn title(vespa: &Vespa, name: &str) -> Option<Value> {
     document.map(|document| document.fields["title"].clone())
 }
 
-/// Removes the document written by the test, the client does not remove documents yet.
-async fn remove_probe(name: &str) {
-    nespra::reqwest::Client::new()
-        .delete(format!(
-            "http://localhost:8080/document/v1/tutorial/doc/docid/{name}"
-        ))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+/// Removes the document written by the test.
+async fn remove_probe(vespa: &Vespa, name: &str) {
+    vespa.remove_document(&probe(name)).await.unwrap();
 }
 
 fn assign(title: &str) -> Value {
@@ -207,7 +199,7 @@ async fn test_update_in_vespa() {
         .update_document_with(&probe, &assign("Never"), &not_met)
         .await;
     let document: Option<Document<Value>> = vespa.get_document(&probe).await.unwrap();
-    remove_probe(PROBE).await;
+    remove_probe(&vespa, PROBE).await;
 
     updated.unwrap();
     assert_eq!(after_update, Some(json!("Second")));
@@ -253,7 +245,7 @@ async fn test_update_a_missing_document_in_vespa() {
         .update_document_with(&probe, &assign("Created"), &upsert)
         .await;
     let created_title = title(&vespa, MISSING_PROBE).await;
-    remove_probe(MISSING_PROBE).await;
+    remove_probe(&vespa, MISSING_PROBE).await;
     created.unwrap();
     assert_eq!(created_title, Some(json!("Created")));
 }
@@ -302,7 +294,7 @@ mod builder {
             .await;
         let document: Option<Document<Value>> =
             vespa.get_document(&probe(BUILDER_PROBE)).await.unwrap();
-        remove_probe(BUILDER_PROBE).await;
+        remove_probe(&vespa, BUILDER_PROBE).await;
 
         created.unwrap();
         cleared.unwrap();
