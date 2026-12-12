@@ -4,10 +4,10 @@ expression: terminal.backend()
 ---
 "┌ Results ─────────────────────────────────────────────────┐"
 "│1 of 1 hits · 5 ms round trip                             │"
+"│Add trace.timestamps=true to the parameters to see how lon│"
 "│Using query profile 'default'                             │"
 "│  Query tree: WEAKAND{                                    │"
 "│      WORD{"vespa"}                                       │"
 "│    }                                                     │"
 "│  [{"distribution-key":0,"duration_ms":0.3}]              │"
-"│Query time: 3 ms                                          │"
 "└──────────────────────────────────────────────────────────┘"

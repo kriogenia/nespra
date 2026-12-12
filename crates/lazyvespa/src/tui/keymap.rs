@@ -227,12 +227,22 @@ pub const RESULTS: &[Binding] = &[
     Binding {
         keys: &[Key::char('z')],
         message: Message::Results(ResultsMsg::ToggleZeros),
-        description: "zero features",
+        description: "zeros",
     },
     Binding {
         keys: &[Key::char('o')],
         message: Message::Results(ResultsMsg::ToggleOrder),
         description: "feature order",
+    },
+    Binding {
+        keys: &[Key::char('m')],
+        message: Message::Results(ResultsMsg::ToggleMessages),
+        description: "trace messages",
+    },
+    Binding {
+        keys: &[Key::char('c')],
+        message: Message::Results(ResultsMsg::ToggleZoom),
+        description: "zoom content nodes",
     },
     Binding {
         keys: &[Key::char(']')],
