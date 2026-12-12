@@ -120,6 +120,7 @@ Press `?` to see the keys available at any moment. The footer shows the most use
 | `o` | Sort the features by name or by value, the highest first |
 | `t` | Toggle the timeline of the search, searching it again with `trace.level=3` and `trace.timestamps=true` if needed |
 | `m` | Switch between the timeline of the trace and its messages |
+| `c` | Zoom the timeline on the content nodes and their matching phases, or back to the whole search |
 | `]` / `[` | Search the next / previous page of the results |
 | `T` | Pick a target |
 | `H` | Pick a query from the history of the target |

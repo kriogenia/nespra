@@ -240,6 +240,11 @@ pub const RESULTS: &[Binding] = &[
         description: "trace messages",
     },
     Binding {
+        keys: &[Key::char('c')],
+        message: Message::Results(ResultsMsg::ToggleZoom),
+        description: "zoom content nodes",
+    },
+    Binding {
         keys: &[Key::char(']')],
         message: Message::Page(Page::Next),
         description: "next page",

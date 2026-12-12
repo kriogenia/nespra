@@ -9,6 +9,6 @@ expression: terminal.backend()
 "│ParsingSearcher         4 ms  ████████████──────────────────                  │"
 "│ClusterSearcher         4 ms              ██████──────██████                  │"
 "│  content node 0 (doc)  2 ms                    ██████                        │"
-"│… 1 step without time of their own, z to show them · m to see the messages    │"
-"│                                                                              │"
+"│… 1 step without time of their own, z to show them                            │"
+"│m to see the messages · c to zoom on the content nodes                        │"
 "└──────────────────────────────────────────────────────────────────────────────┘"

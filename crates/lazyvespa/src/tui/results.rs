@@ -77,6 +77,7 @@ pub struct ResultsView {
     zeros: bool,
     order: FeatureOrder,
     messages: bool,
+    zoomed: bool,
 }
 
 /// Messages of the [`ResultsView`].
@@ -103,6 +104,8 @@ pub enum ResultsMsg {
     ToggleOrder,
     /// Switch between the timeline of the trace and its messages.
     ToggleMessages,
+    /// Zoom the timeline of the trace on the content nodes, or back to the whole search.
+    ToggleZoom,
 }
 
 impl ResultsView {
@@ -180,7 +183,14 @@ impl ResultsView {
                 self.messages = !self.messages;
                 self.scroll = 0;
             }
-            ResultsMsg::ToggleZeros | ResultsMsg::ToggleOrder | ResultsMsg::ToggleMessages => {}
+            ResultsMsg::ToggleZoom if self.shows_timeline() => {
+                self.zoomed = !self.zoomed;
+                self.scroll = 0;
+            }
+            ResultsMsg::ToggleZeros
+            | ResultsMsg::ToggleOrder
+            | ResultsMsg::ToggleMessages
+            | ResultsMsg::ToggleZoom => {}
         }
     }
 
@@ -207,8 +217,7 @@ impl ResultsView {
         let pretty = match (self.detail, hit) {
             (Detail::Raw, _) => serde_json::to_string_pretty(&outcome.response),
             (Detail::Trace, _) => {
-                let trace = outcome.response.trace.as_ref();
-                return trace_detail(trace, self.messages, self.zeros, width);
+                return self.trace_detail(outcome.response.trace.as_ref(), width);
             }
             (Detail::Features, Some(hit)) => {
                 return Text::from(features_text(hit, self.zeros, self.order));
@@ -386,41 +395,52 @@ fn features_text(hit: &Value, zeros: bool, order: FeatureOrder) -> String {
     sections.join("\n\n")
 }
 
-/// The trace laid out for the width: the timeline of its steps, or its messages if asked
-/// for or if it has no timestamps.
-fn trace_detail(trace: Option<&Value>, messages: bool, zeros: bool, width: u16) -> Text<'static> {
-    let lines = trace.map(trace::lines).unwrap_or_default();
-    if lines.is_empty() {
-        return Text::from(format!(
-            "The response has no trace.\nAdd {}={} and {}=true to the parameters, \
+impl ResultsView {
+    /// The trace laid out for the width: the timeline of its steps, of the whole search or
+    /// zoomed on its content nodes, or its messages if asked for or if it has no timestamps.
+    fn trace_detail(&self, trace: Option<&Value>, width: u16) -> Text<'static> {
+        let lines = trace.map(trace::lines).unwrap_or_default();
+        if lines.is_empty() {
+            return Text::from(format!(
+                "The response has no trace.\nAdd {}={} and {}=true to the parameters, \
              up to 9 for more details.",
-            trace::TRACE_LEVEL,
-            trace::DEFAULT_LEVEL,
-            trace::TRACE_TIMESTAMPS,
-        ));
-    }
-    let timeline = trace.and_then(timeline::timeline);
-    match timeline {
-        Some(timeline) if !messages => timeline_text(&timeline, zeros, width),
-        Some(_) => {
-            let mut text = Text::from(Line::from("m to see the timeline").dim());
-            // The calls of the searchers are in the timeline
-            let lines = lines
-                .into_iter()
-                .filter(|line| !timeline::is_searcher_call(&line.message));
-            text.extend(Text::from(messages_text(lines)));
-            text
+                trace::TRACE_LEVEL,
+                trace::DEFAULT_LEVEL,
+                trace::TRACE_TIMESTAMPS,
+            ));
         }
-        None => {
-            let mut text = Text::from(
-                Line::from(format!(
-                    "Add {}=true to the parameters to see how long each step took.",
-                    trace::TRACE_TIMESTAMPS
-                ))
-                .dim(),
-            );
-            text.extend(Text::from(messages_text(lines)));
-            text
+        let timeline = trace.and_then(timeline::timeline);
+        match timeline {
+            Some(timeline) if !self.messages && self.zoomed => match timeline.content_nodes() {
+                Some(zoomed) => timeline_text(&zoomed, self.zeros, ZOOM_OUT, width),
+                None => Text::from(vec![
+                    Line::from("The trace has no times of content nodes."),
+                    Line::from(ZOOM_OUT).dim(),
+                ]),
+            },
+            Some(timeline) if !self.messages => {
+                timeline_text(&timeline, self.zeros, ZOOM_IN, width)
+            }
+            Some(_) => {
+                let mut text = Text::from(Line::from("m to see the timeline").dim());
+                // The calls of the searchers are in the timeline
+                let lines = lines
+                    .into_iter()
+                    .filter(|line| !timeline::is_searcher_call(&line.message));
+                text.extend(Text::from(messages_text(lines)));
+                text
+            }
+            None => {
+                let mut text = Text::from(
+                    Line::from(format!(
+                        "Add {}=true to the parameters to see how long each step took.",
+                        trace::TRACE_TIMESTAMPS
+                    ))
+                    .dim(),
+                );
+                text.extend(Text::from(messages_text(lines)));
+                text
+            }
         }
     }
 }
@@ -446,10 +466,16 @@ fn messages_text(lines: impl IntoIterator<Item = trace::TraceLine>) -> String {
     lines.join("\n")
 }
 
+/// Hint of the timeline of the whole search to zoom on the content nodes.
+const ZOOM_IN: &str = "c to zoom on the content nodes";
+
+/// Hint of the timeline zoomed on the content nodes to see the whole search.
+const ZOOM_OUT: &str = "c to see the whole search";
+
 /// Timeline of the steps laid out for the width: a row for each step with its name, its own
 /// time and a bar of when it ran, filled when the time was its own. The steps without own
-/// time are only counted, unless asked for.
-fn timeline_text(timeline: &Timeline, zeros: bool, width: u16) -> Text<'static> {
+/// time are only counted, unless asked for. The footer ends with the hint about the zoom.
+fn timeline_text(timeline: &Timeline, zeros: bool, zoom: &str, width: u16) -> Text<'static> {
     let shown: Vec<&Step> = timeline
         .steps
         .iter()
@@ -471,12 +497,13 @@ fn timeline_text(timeline: &Timeline, zeros: bool, width: u16) -> Text<'static> 
     let bar_width = usize::from(width)
         .saturating_sub(name_width + time_width + 4)
         .max(MIN_BAR_WIDTH);
+    // From the start of the span, which is the start of the search unless zoomed
     let mut lines = vec![
         Line::from(format!(
             "{:<name_width$}  {:>time_width$}  0{:>width$}",
             "step",
             "own",
-            millis(timeline.end),
+            millis(timeline.end - timeline.start),
             width = bar_width - 1
         ))
         .dim(),
@@ -487,16 +514,20 @@ fn timeline_text(timeline: &Timeline, zeros: bool, width: u16) -> Text<'static> 
             cut(&label(step), name_width),
             millis(step.own_time())
         ))];
-        spans.extend(bar(step, timeline.end, bar_width));
+        spans.extend(bar(step, timeline, bar_width));
         lines.push(Line::from(spans));
     }
     let hidden = timeline.steps.len() - shown.len();
-    let mut footer = String::from("m to see the messages");
     if hidden > 0 {
         let steps = if hidden == 1 { "step" } else { "steps" };
-        footer = format!("… {hidden} {steps} without time of their own, z to show them · {footer}");
+        lines.push(
+            Line::from(format!(
+                "… {hidden} {steps} without time of their own, z to show them"
+            ))
+            .dim(),
+        );
     }
-    lines.push(Line::from(footer).dim());
+    lines.push(Line::from(format!("m to see the messages · {zoom}")).dim());
     Text::from(lines)
 }
 
@@ -511,14 +542,15 @@ enum Cell {
     Own,
 }
 
-/// Bar of when the step ran, in cells of the width for the time from the start of the
-/// search to its end.
-fn bar(step: &Step, end: f64, width: usize) -> Vec<Span<'static>> {
-    let scale = width as f64 / if end > 0.0 { end } else { 1.0 };
+/// Bar of when the step ran, in cells of the width for the span of the timeline.
+fn bar(step: &Step, timeline: &Timeline, width: usize) -> Vec<Span<'static>> {
+    let span = timeline.end - timeline.start;
+    let scale = width as f64 / if span > 0.0 { span } else { 1.0 };
     // Cells of a time span, at least one even if it took no time
     let cells = |start: f64, end: f64| {
-        let first = ((start * scale).floor() as usize).min(width - 1);
-        let last = ((end * scale).ceil() as usize).clamp(first + 1, width);
+        let offset = |time: f64| (time - timeline.start).max(0.0) * scale;
+        let first = (offset(start).floor() as usize).min(width - 1);
+        let last = (offset(end).ceil() as usize).clamp(first + 1, width);
         first..last
     };
     let mut row = vec![Cell::Outside; width];
@@ -888,7 +920,8 @@ mod test {
                 "ParsingSearcher",
                 "ClusterSearcher",
                 "",
-                "… 1 step without time of their own, z to show them · m to see the messages"
+                "… 1 step without time of their own, z to show them",
+                "m to see the messages · c to zoom on the content nodes"
             ]
         );
         assert!(timeline.contains("  content node 0 (doc)  2 ms"));
@@ -901,7 +934,7 @@ mod test {
                 .lines()
                 .any(|line| line.starts_with("IdleSearcher ") && line.contains(" 0 ms "))
         );
-        assert!(timeline.ends_with("m to see the messages"));
+        assert!(timeline.ends_with("c to zoom on the content nodes"));
 
         // The messages, without the calls to the searchers that are in the timeline
         view.update(ResultsMsg::ToggleMessages, Some(&outcome));
@@ -920,6 +953,38 @@ mod test {
         view.update(ResultsMsg::ToggleMessages, Some(&outcome));
         view.update(ResultsMsg::ToggleZeros, Some(&outcome));
         assert_eq!(view, ResultsView::default());
+    }
+
+    #[test]
+    fn test_zoom_on_the_content_nodes() {
+        let outcome = timed();
+        let mut view = ResultsView::showing(Detail::Trace, 0);
+        view.update(ResultsMsg::ToggleZoom, Some(&outcome));
+        let zoomed = detail(&view, &outcome);
+        let lines: Vec<_> = zoomed.lines().collect();
+        assert_eq!(lines.len(), 3);
+        // From when the content node started to when it ended
+        assert!(lines[0].starts_with("step") && lines[0].ends_with(" 2 ms"));
+        assert!(lines[1].starts_with("content node 0 (doc)  2 ms  █"));
+        assert_eq!(
+            lines[2],
+            "m to see the messages · c to see the whole search"
+        );
+
+        view.update(ResultsMsg::ToggleZoom, Some(&outcome));
+        assert!(detail(&view, &outcome).contains("StatisticsSearcher"));
+
+        // Without content nodes
+        let mut view = ResultsView::showing(Detail::Trace, 0);
+        let mut outcome = timed();
+        if let Some(trace) = &mut outcome.response.trace {
+            trace["children"][1]["children"][5]["message"] = json!("No content nodes");
+        }
+        view.update(ResultsMsg::ToggleZoom, Some(&outcome));
+        assert_eq!(
+            detail(&view, &outcome),
+            "The trace has no times of content nodes.\nc to see the whole search"
+        );
     }
 
     #[test]

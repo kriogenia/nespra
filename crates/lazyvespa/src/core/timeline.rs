@@ -26,6 +26,9 @@ pub struct Step {
     pub end: f64,
     /// Parts of the step not spent in the steps it called, in order.
     pub own: Vec<(f64, f64)>,
+    /// Whether it is a content node or one of its phases or events, rather than a
+    /// searcher of the container.
+    pub content: bool,
 }
 
 impl Step {
@@ -38,13 +41,41 @@ impl Step {
     }
 }
 
-/// Steps of a search in the order they started.
+/// Steps of a search in the order they started, in a span of time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Timeline {
     /// The steps, each followed by the steps it called.
     pub steps: Vec<Step>,
-    /// When the last step ended, in milliseconds since the search started.
+    /// When the span starts, in milliseconds since the search started: 0 for the whole
+    /// search.
+    pub start: f64,
+    /// When the span ends, when the last of the steps ended.
     pub end: f64,
+}
+
+impl Timeline {
+    /// Timeline of only the content nodes with their phases, from when the first one
+    /// started to when the last one ended, as they take a fraction of the search. None if
+    /// there are no times of content nodes.
+    pub fn content_nodes(&self) -> Option<Timeline> {
+        let steps: Vec<Step> = self
+            .steps
+            .iter()
+            .filter(|step| step.content)
+            .cloned()
+            .collect();
+        let start = steps.iter().map(|step| step.start).reduce(f64::min)?;
+        let end = steps.iter().map(|step| step.end).fold(start, f64::max);
+        let top = steps.iter().map(|step| step.depth).min().unwrap_or(0);
+        let steps = steps
+            .into_iter()
+            .map(|step| Step {
+                depth: step.depth - top,
+                ..step
+            })
+            .collect();
+        Some(Timeline { steps, start, end })
+    }
 }
 
 /// Timeline of the trace, if its messages have timestamps (`trace.timestamps=true`) and
@@ -70,10 +101,12 @@ struct Node {
     start: f64,
     end: Option<f64>,
     children: Vec<usize>,
+    content: bool,
 }
 
 impl Node {
-    fn new(name: impl Into<String>, depth: usize, start: f64, end: f64) -> Self {
+    /// A content node, or one of its phases or events.
+    fn content(name: impl Into<String>, depth: usize, start: f64, end: f64) -> Self {
         Node {
             name: name.into(),
             searcher: None,
@@ -81,6 +114,7 @@ impl Node {
             start,
             end: Some(end),
             children: Vec::new(),
+            content: true,
         }
     }
 }
@@ -134,6 +168,7 @@ impl Builder {
                             start: time,
                             end: None,
                             children: Vec::new(),
+                            content: false,
                         },
                     );
                     self.open.push(index);
@@ -191,7 +226,7 @@ impl Builder {
         }
         let parent = self.open.last().copied();
         let depth = parent.map_or(depth, |parent| self.nodes[parent].depth + 1);
-        let index = self.add(parent, Node::new(name, depth, start, time));
+        let index = self.add(parent, Node::content(name, depth, start, time));
         if let Some(traces) = node.get("traces").and_then(Value::as_array) {
             self.events(traces, start, time, depth + 1, index);
         }
@@ -224,11 +259,11 @@ impl Builder {
             let name = event_name(event);
             if let Some(nested) = event.get("traces").and_then(Value::as_array) {
                 let phase_end = stamp.unwrap_or(next);
-                let index = self.add(Some(parent), Node::new(name, depth, start, phase_end));
+                let index = self.add(Some(parent), Node::content(name, depth, start, phase_end));
                 self.events(nested, base, phase_end, depth + 1, index);
             } else if let Some(threads) = event.get("threads").and_then(Value::as_array) {
                 let phase_end = stamp.unwrap_or(next);
-                let index = self.add(Some(parent), Node::new(name, depth, start, phase_end));
+                let index = self.add(Some(parent), Node::content(name, depth, start, phase_end));
                 for (number, thread) in threads.iter().enumerate() {
                     let Some(traces) = thread.get("traces").and_then(Value::as_array) else {
                         continue;
@@ -240,7 +275,7 @@ impl Builder {
                     }) else {
                         continue;
                     };
-                    let thread = Node::new(
+                    let thread = Node::content(
                         format!("thread {number}"),
                         depth + 1,
                         base + first,
@@ -250,7 +285,7 @@ impl Builder {
                     self.events(traces, base, base + last, depth + 2, thread);
                 }
             } else {
-                self.add(Some(parent), Node::new(name, depth, start, next));
+                self.add(Some(parent), Node::content(name, depth, start, next));
             }
         }
     }
@@ -269,7 +304,11 @@ impl Builder {
             self.flatten(root, top, &mut steps);
         }
         let end = steps.iter().map(|step| step.end).fold(last, f64::max);
-        Some(Timeline { steps, end })
+        Some(Timeline {
+            steps,
+            start: 0.0,
+            end,
+        })
     }
 
     /// Adds the step and the steps it called, with its depth from the top one.
@@ -303,6 +342,7 @@ impl Builder {
             start: node.start,
             end,
             own,
+            content: node.content,
         });
         for &child in &node.children {
             self.flatten(child, top, steps);
@@ -466,6 +506,44 @@ mod test {
         assert_eq!(parser.own, [(0.0, 4.0)]);
         let cluster = &timeline.steps[3];
         assert_eq!(cluster.own, [(5.0, 7.0), (9.0, 10.0)]);
+    }
+
+    #[test]
+    fn test_content_nodes() {
+        let node = |key: u32, duration: f64| {
+            json!({"distribution-key": key, "duration_ms": duration, "traces": [
+                {"timestamp_ms": 0.0, "event": "searching"}
+            ]})
+        };
+        let trace = json!({"children": [
+            invoke("Cluster", 2.0),
+            {"children": [message(json!([node(0, 1.5), node(1, 0.5)]), 6.0)]},
+            back("Cluster", 8.0)
+        ]});
+        let whole = timeline(&trace).unwrap();
+        assert_eq!((whole.start, whole.end), (0.0, 8.0));
+        assert!(!whole.steps[0].content);
+
+        let zoomed = whole.content_nodes().unwrap();
+        assert_eq!((zoomed.start, zoomed.end), (4.5, 6.0));
+        let steps: Vec<_> = zoomed
+            .steps
+            .iter()
+            .map(|step| (step.name.as_str(), step.depth, step.start, step.end))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("content node 0", 0, 4.5, 6.0),
+                ("searching", 1, 4.5, 6.0),
+                ("content node 1", 0, 5.5, 6.0),
+                ("searching", 1, 5.5, 6.0),
+            ]
+        );
+        assert!(zoomed.steps.iter().all(|step| step.content));
+
+        let searchers = json!({"children": [invoke("Cluster", 2.0), back("Cluster", 8.0)]});
+        assert_eq!(timeline(&searchers).unwrap().content_nodes(), None);
     }
 
     #[test]
