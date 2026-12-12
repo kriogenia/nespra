@@ -7,6 +7,7 @@ pub mod dirs;
 pub mod health;
 pub mod history;
 pub mod query;
+pub mod ranking;
 pub mod saved;
 pub mod search;
 pub mod store;

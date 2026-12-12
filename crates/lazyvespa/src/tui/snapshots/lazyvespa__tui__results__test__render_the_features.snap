@@ -1,0 +1,13 @@
+---
+source: crates/lazyvespa/src/tui/results.rs
+expression: terminal.backend()
+---
+"┌ Results ─────────────────────────────────────────────────────────────────────┐"
+"│1 of 1 hits · 5 ms round trip                                                 │"
+"│#     relevance  id               sourc│Summary features (1)                  │"
+"│1     1.5000     id:doc:doc::1         │  firstPhase   1.5                    │"
+"│                                       │                                      │"
+"│                                       │Rank features (2)                     │"
+"│                                       │  bm25(title)  1.5                    │"
+"│                                       │  nativeRank   0.25                   │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

@@ -11,7 +11,10 @@ use ratatui::{
 use serde_json::Value;
 
 use super::model::SearchState;
-use crate::core::search::SearchOutcome;
+use crate::core::{ranking, search::SearchOutcome};
+
+/// Widest name of a feature kept in its column, longer ones push their value.
+const FEATURE_NAME_WIDTH: usize = 48;
 
 /// Lines scrolled at once in the detail.
 const SCROLL_STEP: u16 = 10;
@@ -22,6 +25,7 @@ pub struct ResultsView {
     selected: usize,
     scroll: u16,
     raw: bool,
+    features: bool,
 }
 
 /// Messages of the [`ResultsView`].
@@ -37,9 +41,25 @@ pub enum ResultsMsg {
     ScrollUp,
     /// Switch between the hits and the whole response.
     ToggleRaw,
+    /// Switch between the fields of the hit and its ranking features.
+    ToggleFeatures,
 }
 
 impl ResultsView {
+    /// View of the features of the hit at the index.
+    pub fn features_of(selected: usize) -> Self {
+        ResultsView {
+            selected,
+            features: true,
+            ..ResultsView::default()
+        }
+    }
+
+    /// Whether the features of the hit are shown instead of its fields.
+    pub fn shows_features(&self) -> bool {
+        self.features
+    }
+
     /// Index of the selected hit.
     pub fn selected(&self) -> usize {
         self.selected
@@ -65,6 +85,12 @@ impl ResultsView {
             ResultsMsg::ScrollUp => self.scroll = self.scroll.saturating_sub(SCROLL_STEP),
             ResultsMsg::ToggleRaw => {
                 self.raw = !self.raw;
+                self.features = false;
+                self.scroll = 0;
+            }
+            ResultsMsg::ToggleFeatures => {
+                self.features = !self.features;
+                self.raw = false;
                 self.scroll = 0;
             }
         }
@@ -76,13 +102,14 @@ impl ResultsView {
         self.scroll = 0;
     }
 
-    /// Text of the detail: the selected hit, or the whole response when raw.
+    /// Text of the detail: the selected hit or its features, or the whole response when
+    /// raw.
     fn detail(&self, outcome: &SearchOutcome) -> String {
-        let pretty = if self.raw {
-            serde_json::to_string_pretty(&outcome.response)
-        } else {
-            let hit = outcome.response.hits().get(self.selected);
-            serde_json::to_string_pretty(&hit)
+        let hit = outcome.response.hits().get(self.selected);
+        let pretty = match hit {
+            _ if self.raw => serde_json::to_string_pretty(&outcome.response),
+            Some(hit) if self.features => return features_text(hit),
+            hit => serde_json::to_string_pretty(&hit),
         };
         pretty.unwrap_or_else(|e| format!("Unable to show the JSON: {e}"))
     }
@@ -154,7 +181,11 @@ fn summary(outcome: &SearchOutcome) -> Line<'static> {
         hits => {
             let first = u64::from(outcome.offset) + 1;
             let last = u64::from(outcome.offset) + hits as u64;
-            format!("{first}–{last} of {total} hits")
+            if first == last {
+                format!("{first} of {total} hits")
+            } else {
+                format!("{first}–{last} of {total} hits")
+            }
         }
     };
     let mut spans = vec![Span::from(shown).bold()];
@@ -200,6 +231,41 @@ fn hits_table(hits: &[Value], offset: u32) -> Table<'_> {
         ],
     )
     .header(Row::new(["#", "relevance", "id", "source"]).style(Style::new().dim()))
+}
+
+/// Features of the hit as a list of names and values for each kind.
+fn features_text(hit: &Value) -> String {
+    let features = ranking::features(hit);
+    if features.is_empty() {
+        return "The hit has no features.\nAdd ranking.listFeatures=true to the parameters, or \
+                match-features or summary-features to the rank profile."
+            .to_string();
+    }
+    let width = features
+        .iter()
+        .flat_map(|features| features.values.iter())
+        .map(|(name, _)| name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(FEATURE_NAME_WIDTH);
+    let sections: Vec<String> = features
+        .iter()
+        .map(|features| {
+            let mut lines = vec![format!(
+                "{} ({})",
+                features.kind.title(),
+                features.values.len()
+            )];
+            lines.extend(
+                features
+                    .values
+                    .iter()
+                    .map(|(name, value)| format!("  {name:<width$}  {value}")),
+            );
+            lines.join("\n")
+        })
+        .collect();
+    sections.join("\n\n")
 }
 
 /// Text of a JSON value, without quotes for strings.
@@ -342,6 +408,72 @@ mod test {
         view.update(ResultsMsg::ToggleRaw, Some(&outcome));
         assert!(view.is_raw());
         assert!(view.detail(&outcome).contains("totalCount"));
+    }
+
+    fn with_features() -> SearchOutcome {
+        let response = json!({
+            "root": {
+                "relevance": 1.0,
+                "fields": {"totalCount": 1},
+                "children": [{
+                    "id": "id:doc:doc::1",
+                    "relevance": 1.5,
+                    "fields": {
+                        "title": "Vespa",
+                        "rankfeatures": {"nativeRank": 0.25, "bm25(title)": 1.5},
+                        "summaryfeatures": {"firstPhase": 1.5}
+                    }
+                }]
+            }
+        });
+        SearchOutcome {
+            response: serde_json::from_value(response).unwrap(),
+            elapsed: Duration::from_millis(5),
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn test_features_of_the_hit() {
+        let outcome = with_features();
+        let mut view = ResultsView::default();
+        view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
+        assert!(view.shows_features());
+        assert_eq!(
+            view.detail(&outcome),
+            "Summary features (1)\n  firstPhase   1.5\n\n\
+             Rank features (2)\n  bm25(title)  1.5\n  nativeRank   0.25"
+        );
+        // The raw response replaces the features, and the other way around
+        view.update(ResultsMsg::ToggleRaw, Some(&outcome));
+        assert!(!view.shows_features() && view.is_raw());
+        view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
+        assert!(view.shows_features() && !view.is_raw());
+        view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
+        assert!(view.detail(&outcome).contains("\"title\": \"Vespa\""));
+    }
+
+    #[test]
+    fn test_hit_without_features() {
+        let view = ResultsView::features_of(1);
+        assert_eq!(view.selected(), 1);
+        assert!(
+            view.detail(&outcome())
+                .starts_with("The hit has no features.")
+        );
+    }
+
+    #[test]
+    fn test_render_the_features() {
+        let search = SearchState::Done(Arc::new(with_features()));
+        let mut terminal = Terminal::new(TestBackend::new(80, 9)).unwrap();
+        terminal
+            .draw(|frame| {
+                let view = ResultsView::features_of(0);
+                render(&search, &view, frame, frame.area(), true);
+            })
+            .unwrap();
+        assert_snapshot!(terminal.backend());
     }
 
     #[test]
