@@ -224,6 +224,11 @@ pub const RESULTS: &[Binding] = &[
         description: "zero features",
     },
     Binding {
+        keys: &[Key::char('o')],
+        message: Message::Results(ResultsMsg::ToggleOrder),
+        description: "feature order",
+    },
+    Binding {
         keys: &[Key::char(']')],
         message: Message::Page(Page::Next),
         description: "next page",

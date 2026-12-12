@@ -68,6 +68,37 @@ pub struct Features<'a> {
     pub values: Vec<(&'a str, &'a Value)>,
 }
 
+/// Order of the features of a kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FeatureOrder {
+    /// By name, alphabetically.
+    #[default]
+    Name,
+    /// By value, the highest first. Values that are not numbers, like tensors, go last.
+    Value,
+}
+
+impl FeatureOrder {
+    /// The other order.
+    pub fn toggled(self) -> Self {
+        match self {
+            FeatureOrder::Name => FeatureOrder::Value,
+            FeatureOrder::Value => FeatureOrder::Name,
+        }
+    }
+
+    /// Sorts the features, which are sorted by name, in this order. Features with the same
+    /// value stay sorted by name.
+    pub fn sort(self, values: &mut [(&str, &Value)]) {
+        if self == FeatureOrder::Value {
+            values.sort_by(|(_, a), (_, b)| match (a.as_f64(), b.as_f64()) {
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            });
+        }
+    }
+}
+
 /// Whether the value of a feature is zero, the value of most of the rank features of a
 /// hit, like the ones of the fields the query did not match.
 pub fn is_zero(value: &Value) -> bool {
@@ -130,6 +161,17 @@ mod test {
             features[0].values[1],
             ("tensor", &json!({"type": "tensor(x[1])"}))
         );
+    }
+
+    #[test]
+    fn test_order_by_value() {
+        let (low, high, tensor, also_high) = (json!(-1), json!(2.5), json!({}), json!(2.5));
+        let mut values = vec![("a", &tensor), ("b", &high), ("c", &low), ("d", &also_high)];
+        FeatureOrder::Name.sort(&mut values);
+        assert_eq!(values.iter().map(|(n, _)| *n).collect::<String>(), "abcd");
+        FeatureOrder::Value.sort(&mut values);
+        assert_eq!(values.iter().map(|(n, _)| *n).collect::<String>(), "bdca");
+        assert_eq!(FeatureOrder::Value.toggled(), FeatureOrder::Name);
     }
 
     #[test]

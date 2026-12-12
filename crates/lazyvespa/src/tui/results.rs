@@ -11,7 +11,10 @@ use ratatui::{
 use serde_json::Value;
 
 use super::model::SearchState;
-use crate::core::{ranking, search::SearchOutcome};
+use crate::core::{
+    ranking::{self, FeatureOrder},
+    search::SearchOutcome,
+};
 
 /// Widest name of a feature kept in its column, longer ones push their value.
 const FEATURE_NAME_WIDTH: usize = 48;
@@ -27,6 +30,7 @@ pub struct ResultsView {
     raw: bool,
     features: bool,
     zeros: bool,
+    order: FeatureOrder,
 }
 
 /// Messages of the [`ResultsView`].
@@ -46,6 +50,8 @@ pub enum ResultsMsg {
     ToggleFeatures,
     /// Show or hide the features with a value of zero.
     ToggleZeros,
+    /// Sort the features by name or by value.
+    ToggleOrder,
 }
 
 impl ResultsView {
@@ -110,7 +116,11 @@ impl ResultsView {
                 self.zeros = !self.zeros;
                 self.scroll = 0;
             }
-            ResultsMsg::ToggleZeros => {}
+            ResultsMsg::ToggleOrder if self.features && !self.raw => {
+                self.order = self.order.toggled();
+                self.scroll = 0;
+            }
+            ResultsMsg::ToggleZeros | ResultsMsg::ToggleOrder => {}
         }
     }
 
@@ -126,7 +136,7 @@ impl ResultsView {
         let hit = outcome.response.hits().get(self.selected);
         let pretty = match hit {
             _ if self.raw => serde_json::to_string_pretty(&outcome.response),
-            Some(hit) if self.features => return features_text(hit, self.zeros),
+            Some(hit) if self.features => return features_text(hit, self.zeros, self.order),
             hit => serde_json::to_string_pretty(&hit),
         };
         pretty.unwrap_or_else(|e| format!("Unable to show the JSON: {e}"))
@@ -251,10 +261,13 @@ fn hits_table(hits: &[Value], offset: u32) -> Table<'_> {
     .header(Row::new(["#", "relevance", "id", "source"]).style(Style::new().dim()))
 }
 
-/// Features of the hit as a list of names and values for each kind. The ones with a value
-/// of zero are only counted, unless asked for.
-fn features_text(hit: &Value, zeros: bool) -> String {
-    let features = ranking::features(hit);
+/// Features of the hit as a list of names and values for each kind, in the order. The ones
+/// with a value of zero are only counted, unless asked for.
+fn features_text(hit: &Value, zeros: bool, order: FeatureOrder) -> String {
+    let mut features = ranking::features(hit);
+    for features in &mut features {
+        order.sort(&mut features.values);
+    }
     if features.is_empty() {
         return "The hit has no features.\nAdd ranking.listFeatures=true to the parameters, or \
                 match-features or summary-features to the rank profile."
@@ -272,11 +285,12 @@ fn features_text(hit: &Value, zeros: bool) -> String {
     let sections: Vec<String> = features
         .iter()
         .map(|features| {
-            let mut lines = vec![format!(
-                "{} ({})",
-                features.kind.title(),
-                features.values.len()
-            )];
+            let by = match order {
+                FeatureOrder::Name => "",
+                FeatureOrder::Value => ", by value",
+            };
+            let title = features.kind.title();
+            let mut lines = vec![format!("{title} ({}{by})", features.values.len())];
             lines.extend(
                 features
                     .values
@@ -482,6 +496,15 @@ mod test {
              fieldMatch(body)  0.0\n  nativeRank        0.25"
         );
         view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        // Sorted by value, the highest first
+        view.update(ResultsMsg::ToggleOrder, Some(&outcome));
+        assert_eq!(
+            view.detail(&outcome),
+            "Summary features (1, by value)\n  firstPhase   1.5\n\n\
+             Rank features (4, by value)\n  bm25(title)  1.5\n  nativeRank   0.25\n  \
+             … 2 at 0, z to show them"
+        );
+        view.update(ResultsMsg::ToggleOrder, Some(&outcome));
         // The raw response replaces the features, and the other way around
         view.update(ResultsMsg::ToggleRaw, Some(&outcome));
         assert!(!view.shows_features() && view.is_raw());
@@ -496,6 +519,7 @@ mod test {
         let outcome = with_features();
         let mut view = ResultsView::default();
         view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        view.update(ResultsMsg::ToggleOrder, Some(&outcome));
         assert_eq!(view, ResultsView::default());
     }
 
@@ -504,6 +528,7 @@ mod test {
         let outcome = with_features();
         let mut view = ResultsView::features_of(0);
         view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        view.update(ResultsMsg::ToggleOrder, Some(&outcome));
         view.update(ResultsMsg::ScrollDown, Some(&outcome));
         let other = ResultsView {
             selected: 2,
@@ -512,6 +537,7 @@ mod test {
         .for_other_results();
         assert_eq!((other.selected(), other.scroll), (0, 0));
         assert!(other.shows_features() && other.zeros);
+        assert_eq!(other.order, FeatureOrder::Value);
 
         let mut raw = ResultsView::default();
         raw.update(ResultsMsg::ToggleRaw, Some(&outcome));
