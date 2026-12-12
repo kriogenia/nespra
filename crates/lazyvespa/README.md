@@ -14,11 +14,11 @@ lazygit, lazydocker and k9s. It works with self-hosted Vespa and with Vespa Clou
 │                                                ││                                      │
 └────────────────────────────────────────────────┘└──────────────────────────────────────┘
 ┌ Results ───────────────────────────────────────────────────────────────────────────────┐
-│5 hits · 9 ms round trip                                                                │
-│#    relevance  id                      │{                                              │
-│1    12.4407    id:tutorial:doc::MED-14 │  "id": "id:tutorial:doc::MED-14",             │
-│2    11.9512    id:tutorial:doc::MED-10 │  "relevance": 12.44070815,                    │
-│3    10.2283    id:tutorial:doc::MED-12 │  "fields": {                                  │
+│1–5 of 32 hits · 9 ms round trip                                                        │
+│#     relevance  id                     │{                                              │
+│1     12.4407    id:tutorial:doc::MED-1 │  "id": "id:tutorial:doc::MED-14",             │
+│2     11.9512    id:tutorial:doc::MED-1 │  "relevance": 12.44070815,                    │
+│3     10.2283    id:tutorial:doc::MED-1 │  "fields": {                                  │
 └────────────────────────────────────────────────────────────────────────────────────────┘
  j next · k previous · Ctrl+D scroll down · Ctrl+U scroll up · r raw · Tab query · ? help
 ```
@@ -26,7 +26,7 @@ lazygit, lazydocker and k9s. It works with self-hosted Vespa and with Vespa Clou
 ## Features
 
 - Write YQL queries with their parameters and run them, then browse the hits and their
-  fields, or the raw JSON response.
+  fields, page by page, or the raw JSON response.
 - History of the queries run against each target, and queries saved by name.
 - Several targets, switched without leaving the application.
 - Health of the target in the status bar, checked every 5 seconds, and an info panel
@@ -112,6 +112,7 @@ Press `?` to see the keys available at any moment. The footer shows the most use
 | `j` `k`, `↓` `↑` | Move in lists |
 | `Ctrl+D` `Ctrl+U`, `PgDn` `PgUp` | Scroll the fields of the hit |
 | `r` | Toggle the raw JSON response |
+| `]` / `[` | Search the next / previous page of the results |
 | `T` | Pick a target |
 | `H` | Pick a query from the history of the target |
 | `s` | Save the query under a name |

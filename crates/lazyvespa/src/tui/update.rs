@@ -8,6 +8,7 @@ use super::{
     query_editor::{EditorMsg, Focus},
     saved_picker::SavedChoice,
 };
+use crate::core::search::Page;
 
 /// Applies a message to the model. It is the only place where the state changes, and it
 /// does not run side effects: it returns them to be run by the caller.
@@ -89,6 +90,7 @@ pub fn update(model: &mut Model, message: Message) -> Vec<Effect> {
         }
         Message::TargetOpened(Err(error)) => model.set_notice(Notice::Error(error)),
         Message::RunQuery => return run_query(model),
+        Message::Page(page) => return search_page(model, page),
         Message::SearchDone { id, result } => {
             let notice = match &result {
                 Ok(outcome) => Notice::Info(format!(
@@ -170,7 +172,7 @@ fn run_query(model: &mut Model) -> Vec<Effect> {
     let draft = model.editor().draft();
     match draft.request() {
         Ok(request) => {
-            let id = model.start_search();
+            let id = model.start_search(request.clone());
             model.set_notice(Notice::Info("Searching…".to_string()));
             let save = model
                 .record_query(draft.trimmed())
@@ -182,6 +184,25 @@ fn run_query(model: &mut Model) -> Vec<Effect> {
         }
         Err(error) => {
             model.set_notice(Notice::Error(error.to_string()));
+            Vec::new()
+        }
+    }
+}
+
+/// Searches a page next to the one of the results shown, without recording it in the
+/// history as it is the same query.
+fn search_page(model: &mut Model, page: Page) -> Vec<Effect> {
+    let Some(vespa) = model.target().map(|active| active.connection.vespa.clone()) else {
+        return Vec::new();
+    };
+    match model.page_request(page) {
+        Ok(request) => {
+            let id = model.start_search(request.clone());
+            model.set_notice(Notice::Info("Searching…".to_string()));
+            vec![Effect::Search { id, vespa, request }]
+        }
+        Err(reason) => {
+            model.set_notice(Notice::Info(reason.to_string()));
             Vec::new()
         }
     }
@@ -481,6 +502,7 @@ mod test {
         Arc::new(SearchOutcome {
             response: response.unwrap(),
             elapsed: Duration::from_millis(12),
+            offset: 0,
         })
     }
 
@@ -574,6 +596,98 @@ mod test {
         // A new search shows the hits again
         let _ = update(&mut model, Message::RunQuery);
         assert!(!model.results().is_raw());
+    }
+
+    /// Runs the query of the editor and answers it with the total of hits.
+    fn searched(model: &mut Model, total: i32) {
+        let effects = update(model, Message::RunQuery);
+        let Some(Effect::Search { id, .. }) = effects.first() else {
+            panic!("a search must be run, got {effects:?}");
+        };
+        let id = *id;
+        let result = Ok(outcome(total));
+        let _ = update(model, Message::SearchDone { id, result });
+    }
+
+    /// Offset of the page searched by the effects, which must only be a search.
+    fn page_offset(effects: &[Effect]) -> Option<u32> {
+        let [Effect::Search { request, .. }] = effects else {
+            panic!("only a search must be run, got {effects:?}");
+        };
+        request.offset
+    }
+
+    #[test]
+    fn test_go_through_the_pages() {
+        let mut model = connected();
+        searched(&mut model, 25);
+
+        let effects = press(&mut model, KeyCode::Char(']'));
+        // A page is not recorded in the history
+        assert_eq!(page_offset(&effects), Some(10));
+        assert!(matches!(model.search(), SearchState::Running(_)));
+        assert_eq!(model.history().entries().len(), 1);
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 2,
+                result: Ok(outcome(25)),
+            },
+        );
+
+        let effects = press(&mut model, KeyCode::Char('['));
+        assert_eq!(page_offset(&effects), Some(0));
+    }
+
+    #[test]
+    fn test_no_page_beyond_the_results() {
+        let mut model = connected();
+        searched(&mut model, 10);
+
+        assert!(press(&mut model, KeyCode::Char(']')).is_empty());
+        assert_eq!(
+            model.notice(),
+            Some(&Notice::Info("This is the last page".to_string()))
+        );
+        assert!(press(&mut model, KeyCode::Char('[')).is_empty());
+        assert_eq!(
+            model.notice(),
+            Some(&Notice::Info("This is the first page".to_string()))
+        );
+        assert!(matches!(model.search(), SearchState::Done(_)));
+    }
+
+    #[test]
+    fn test_pages_need_a_finished_search() {
+        let mut model = connected();
+        assert!(update(&mut model, Message::Page(Page::Next)).is_empty());
+        assert_eq!(
+            model.notice(),
+            Some(&Notice::Info("Run a query to see its pages".to_string()))
+        );
+
+        let _ = update(&mut model, Message::RunQuery);
+        assert!(update(&mut model, Message::Page(Page::Next)).is_empty());
+        assert!(matches!(model.search(), SearchState::Running(1)));
+    }
+
+    #[test]
+    fn test_go_back_from_a_failed_page() {
+        let mut model = connected();
+        searched(&mut model, 25);
+        let _ = press(&mut model, KeyCode::Char(']'));
+        let error = Err("Search failed: timeout".to_string());
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 2,
+                result: error,
+            },
+        );
+
+        assert!(update(&mut model, Message::Page(Page::Next)).is_empty());
+        let effects = update(&mut model, Message::Page(Page::Previous));
+        assert_eq!(page_offset(&effects), Some(0));
     }
 
     #[test]

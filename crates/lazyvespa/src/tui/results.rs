@@ -133,7 +133,8 @@ pub(super) fn render(
             } else {
                 Style::new().bold()
             };
-            let table = hits_table(outcome.response.hits()).row_highlight_style(highlight);
+            let table =
+                hits_table(outcome.response.hits(), outcome.offset).row_highlight_style(highlight);
             let mut state = TableState::default().with_selected(Some(view.selected));
             frame.render_stateful_widget(table, hits, &mut state);
             let border = Block::new()
@@ -144,10 +145,19 @@ pub(super) fn render(
     }
 }
 
-/// Line with the totals and the times of the search.
+/// Line with the hits shown, the totals and the times of the search.
 fn summary(outcome: &SearchOutcome) -> Line<'static> {
     let response = &outcome.response;
-    let mut spans = vec![Span::from(format!("{} hits", response.total_count())).bold()];
+    let total = response.total_count();
+    let shown = match response.hits().len() {
+        0 => format!("{total} hits"),
+        hits => {
+            let first = u64::from(outcome.offset) + 1;
+            let last = u64::from(outcome.offset) + hits as u64;
+            format!("{first}–{last} of {total} hits")
+        }
+    };
+    let mut spans = vec![Span::from(shown).bold()];
     if let Some(coverage) = &response.root.coverage {
         spans.push(Span::from(format!(" · coverage {}%", coverage.coverage)));
         if coverage.degraded.is_some() {
@@ -165,15 +175,16 @@ fn summary(outcome: &SearchOutcome) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Table with the relevance, id and source of the hits.
-fn hits_table(hits: &[Value]) -> Table<'_> {
-    let rows = hits.iter().enumerate().map(|(index, hit)| {
+/// Table with the position, relevance, id and source of the hits, the first one at the
+/// offset in all the results.
+fn hits_table(hits: &[Value], offset: u32) -> Table<'_> {
+    let rows = (u64::from(offset) + 1..).zip(hits).map(|(position, hit)| {
         let relevance = hit["relevance"]
             .as_f64()
             .map(|relevance| format!("{relevance:.4}"))
             .unwrap_or_default();
         Row::new([
-            format!("{}", index + 1),
+            position.to_string(),
             relevance,
             text(&hit["id"]),
             text(&hit["source"]),
@@ -182,7 +193,7 @@ fn hits_table(hits: &[Value]) -> Table<'_> {
     Table::new(
         rows,
         [
-            Constraint::Length(4),
+            Constraint::Length(5),
             Constraint::Length(10),
             Constraint::Fill(3),
             Constraint::Fill(1),
@@ -222,6 +233,7 @@ mod test {
         SearchState::Done(Arc::new(SearchOutcome {
             response: serde_json::from_value(response).unwrap(),
             elapsed: Duration::from_millis(23),
+            offset: 0,
         }))
     }
 
@@ -274,7 +286,28 @@ mod test {
             }))
             .unwrap(),
             elapsed: Duration::from_millis(5),
+            offset: 0,
         }
+    }
+
+    #[test]
+    fn test_render_a_page() {
+        let response = json!({
+            "root": {
+                "relevance": 1.0,
+                "fields": {"totalCount": 122},
+                "children": [
+                    {"id": "id:doc:doc::121", "relevance": 0.2},
+                    {"id": "id:doc:doc::122", "relevance": 0.1}
+                ]
+            }
+        });
+        let search = SearchState::Done(Arc::new(SearchOutcome {
+            response: serde_json::from_value(response).unwrap(),
+            elapsed: Duration::from_millis(23),
+            offset: 120,
+        }));
+        assert_snapshot!(render_state(&search));
     }
 
     #[test]

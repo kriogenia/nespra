@@ -9,6 +9,7 @@ use super::{
     Message, history_picker::HistoryMsg, params_form::ParamsMsg, query_editor::EditorMsg,
     results::ResultsMsg, saved_picker::SavedMsg, target_picker::PickerMsg,
 };
+use crate::core::search::Page;
 
 /// A key, optionally pressed together with modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +212,16 @@ pub const RESULTS: &[Binding] = &[
         keys: &[Key::char('r')],
         message: Message::Results(ResultsMsg::ToggleRaw),
         description: "raw",
+    },
+    Binding {
+        keys: &[Key::char(']')],
+        message: Message::Page(Page::Next),
+        description: "next page",
+    },
+    Binding {
+        keys: &[Key::char('[')],
+        message: Message::Page(Page::Previous),
+        description: "previous page",
     },
     Binding {
         keys: &[Key::new(KeyCode::Tab)],

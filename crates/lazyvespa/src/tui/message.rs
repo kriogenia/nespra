@@ -9,7 +9,7 @@ use super::{
 use crate::core::{
     connection::ActiveTarget,
     health::{Deployment, HealthCheck},
-    search::SearchOutcome,
+    search::{Page, SearchOutcome},
 };
 
 /// Something that happened and the application reacts to.
@@ -47,6 +47,8 @@ pub enum Message {
     TargetOpened(Result<Box<ActiveTarget>, String>),
     /// Run the query of the editor on the target.
     RunQuery,
+    /// Search the page next to the one of the results shown.
+    Page(Page),
     /// Result of a search.
     SearchDone {
         /// Identifier of the search.

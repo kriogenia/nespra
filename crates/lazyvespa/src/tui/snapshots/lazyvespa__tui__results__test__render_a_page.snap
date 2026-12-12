@@ -1,0 +1,11 @@
+---
+source: crates/lazyvespa/src/tui/results.rs
+expression: render_state(&search)
+---
+"┌ Results ─────────────────────────────────────────────────────────────────────┐"
+"│121–122 of 122 hits · 23 ms round trip                                        │"
+"│#     relevance  id               sourc│{                                     │"
+"│121   0.2000     id:doc:doc::121       │  "id": "id:doc:doc::121",            │"
+"│122   0.1000     id:doc:doc::122       │  "relevance": 0.2                    │"
+"│                                       │}                                     │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
