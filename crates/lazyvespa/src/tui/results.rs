@@ -5,7 +5,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
-    text::{Line, Span},
+    text::{Line, Span, Text},
     widgets::{Block, Paragraph, Row, Table, TableState, Wrap},
 };
 use serde_json::Value;
@@ -14,11 +14,35 @@ use super::model::SearchState;
 use crate::core::{
     ranking::{self, FeatureOrder},
     search::SearchOutcome,
+    timeline::{self, Step, Timeline},
     trace,
 };
 
 /// Widest name of a feature kept in its column, longer ones push their value.
 const FEATURE_NAME_WIDTH: usize = 48;
+
+/// Widest name of a step of the timeline kept in its column, longer ones are cut.
+const STEP_NAME_WIDTH: usize = 40;
+
+/// Own time under which a step of the timeline is taken as without time of its own, as
+/// it shows as 0.000 ms.
+const MIN_OWN_TIME: f64 = 0.0005;
+
+/// Narrowest bar of the timeline, on narrow panes it is cut instead.
+const MIN_BAR_WIDTH: usize = 10;
+
+/// Colors of the own time of the steps of the timeline, by their depth.
+const STEP_COLORS: [Color; 5] = [
+    Color::Cyan,
+    Color::Magenta,
+    Color::Yellow,
+    Color::Green,
+    Color::Blue,
+];
+
+/// Width the detail is laid out for when only its lines are counted, which do not depend
+/// on it.
+const COUNTING_WIDTH: u16 = 80;
 
 /// Lines scrolled at once in the detail.
 const SCROLL_STEP: u16 = 10;
@@ -52,6 +76,7 @@ pub struct ResultsView {
     detail: Detail,
     zeros: bool,
     order: FeatureOrder,
+    messages: bool,
 }
 
 /// Messages of the [`ResultsView`].
@@ -71,10 +96,13 @@ pub enum ResultsMsg {
     ToggleFeatures,
     /// Switch between the hits and the trace of the search.
     ToggleTrace,
-    /// Show or hide the features with a value of zero.
+    /// Show or hide the features with a value of zero, or the steps of the trace that took
+    /// no time of their own.
     ToggleZeros,
     /// Sort the features by name or by value.
     ToggleOrder,
+    /// Switch between the timeline of the trace and its messages.
+    ToggleMessages,
 }
 
 impl ResultsView {
@@ -107,6 +135,11 @@ impl ResultsView {
         self.detail == Detail::Features
     }
 
+    /// Whether the timeline of the trace is shown, rather than its messages.
+    fn shows_timeline(&self) -> bool {
+        self.detail == Detail::Trace && !self.messages
+    }
+
     /// Index of the selected hit.
     pub fn selected(&self) -> usize {
         self.selected
@@ -125,7 +158,9 @@ impl ResultsView {
             ResultsMsg::Next => self.select((self.selected + 1) % hits),
             ResultsMsg::Previous => self.select((self.selected + hits - 1) % hits),
             ResultsMsg::ScrollDown => {
-                let lines = outcome.map_or(0, |outcome| self.detail(outcome).lines().count());
+                let lines = outcome.map_or(0, |outcome| {
+                    self.detail(outcome, COUNTING_WIDTH).lines.len()
+                });
                 let last = u16::try_from(lines.saturating_sub(1)).unwrap_or(u16::MAX);
                 self.scroll = self.scroll.saturating_add(SCROLL_STEP).min(last);
             }
@@ -133,7 +168,7 @@ impl ResultsView {
             ResultsMsg::ToggleRaw => self.toggle(Detail::Raw),
             ResultsMsg::ToggleFeatures => self.toggle(Detail::Features),
             ResultsMsg::ToggleTrace => self.toggle(Detail::Trace),
-            ResultsMsg::ToggleZeros if self.shows_features() => {
+            ResultsMsg::ToggleZeros if self.shows_features() || self.shows_timeline() => {
                 self.zeros = !self.zeros;
                 self.scroll = 0;
             }
@@ -141,7 +176,11 @@ impl ResultsView {
                 self.order = self.order.toggled();
                 self.scroll = 0;
             }
-            ResultsMsg::ToggleZeros | ResultsMsg::ToggleOrder => {}
+            ResultsMsg::ToggleMessages if self.detail == Detail::Trace => {
+                self.messages = !self.messages;
+                self.scroll = 0;
+            }
+            ResultsMsg::ToggleZeros | ResultsMsg::ToggleOrder | ResultsMsg::ToggleMessages => {}
         }
     }
 
@@ -161,19 +200,22 @@ impl ResultsView {
         self.scroll = 0;
     }
 
-    /// Text of the detail: the selected hit or its features, or the whole response or its
-    /// trace.
-    fn detail(&self, outcome: &SearchOutcome) -> String {
+    /// Text of the detail laid out for the width: the selected hit or its features, or the
+    /// whole response or its trace.
+    fn detail(&self, outcome: &SearchOutcome, width: u16) -> Text<'static> {
         let hit = outcome.response.hits().get(self.selected);
         let pretty = match (self.detail, hit) {
             (Detail::Raw, _) => serde_json::to_string_pretty(&outcome.response),
-            (Detail::Trace, _) => return trace_text(outcome.response.trace.as_ref()),
+            (Detail::Trace, _) => {
+                let trace = outcome.response.trace.as_ref();
+                return trace_detail(trace, self.messages, self.zeros, width);
+            }
             (Detail::Features, Some(hit)) => {
-                return features_text(hit, self.zeros, self.order);
+                return Text::from(features_text(hit, self.zeros, self.order));
             }
             (_, hit) => serde_json::to_string_pretty(&hit),
         };
-        pretty.unwrap_or_else(|e| format!("Unable to show the JSON: {e}"))
+        Text::from(pretty.unwrap_or_else(|e| format!("Unable to show the JSON: {e}")))
     }
 }
 
@@ -210,9 +252,9 @@ pub(super) fn render(
             let [header, body] =
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
             frame.render_widget(summary(outcome), header);
-            let detail = Paragraph::new(view.detail(outcome)).scroll((view.scroll, 0));
             if view.detail.is_whole_response() {
-                frame.render_widget(detail, body);
+                let detail = Paragraph::new(view.detail(outcome, body.width));
+                frame.render_widget(detail.scroll((view.scroll, 0)), body);
                 return;
             }
             let [hits, detail_area] =
@@ -229,6 +271,8 @@ pub(super) fn render(
             let border = Block::new()
                 .borders(ratatui::widgets::Borders::LEFT)
                 .border_style(Style::new().dim());
+            let width = border.inner(detail_area).width;
+            let detail = Paragraph::new(view.detail(outcome, width)).scroll((view.scroll, 0));
             frame.render_widget(detail.block(border), detail_area);
         }
     }
@@ -342,26 +386,182 @@ fn features_text(hit: &Value, zeros: bool, order: FeatureOrder) -> String {
     sections.join("\n\n")
 }
 
-/// Messages of the trace, indented by their depth in it.
-fn trace_text(trace: Option<&Value>) -> String {
+/// The trace laid out for the width: the timeline of its steps, or its messages if asked
+/// for or if it has no timestamps.
+fn trace_detail(trace: Option<&Value>, messages: bool, zeros: bool, width: u16) -> Text<'static> {
     let lines = trace.map(trace::lines).unwrap_or_default();
     if lines.is_empty() {
-        return format!(
-            "The response has no trace.\nAdd {}={} to the parameters, up to 9 for more details.",
+        return Text::from(format!(
+            "The response has no trace.\nAdd {}={} and {}=true to the parameters, \
+             up to 9 for more details.",
             trace::TRACE_LEVEL,
-            trace::DEFAULT_LEVEL
-        );
+            trace::DEFAULT_LEVEL,
+            trace::TRACE_TIMESTAMPS,
+        ));
     }
+    let timeline = trace.and_then(timeline::timeline);
+    match timeline {
+        Some(timeline) if !messages => timeline_text(&timeline, zeros, width),
+        Some(_) => {
+            let mut text = Text::from(Line::from("m to see the timeline").dim());
+            // The calls of the searchers are in the timeline
+            let lines = lines
+                .into_iter()
+                .filter(|line| !timeline::is_searcher_call(&line.message));
+            text.extend(Text::from(messages_text(lines)));
+            text
+        }
+        None => {
+            let mut text = Text::from(
+                Line::from(format!(
+                    "Add {}=true to the parameters to see how long each step took.",
+                    trace::TRACE_TIMESTAMPS
+                ))
+                .dim(),
+            );
+            text.extend(Text::from(messages_text(lines)));
+            text
+        }
+    }
+}
+
+/// Messages of the trace, indented by their depth in it, after their times if they have.
+fn messages_text(lines: impl IntoIterator<Item = trace::TraceLine>) -> String {
+    let lines: Vec<_> = lines.into_iter().collect();
+    let timed = lines.iter().any(|line| line.timestamp.is_some());
     let lines: Vec<String> = lines
         .iter()
         .map(|line| {
-            let indent = "  ".repeat(line.depth);
+            let time = match line.timestamp {
+                Some(time) => format!("{:>8}  ", millis(time)),
+                None if timed => " ".repeat(10),
+                None => String::new(),
+            };
+            let indent = format!("{}{}", " ".repeat(time.len()), "  ".repeat(line.depth));
             // The lines of a message stay under its first one
             let message = line.message.replace('\n', &format!("\n{indent}  "));
-            format!("{indent}{message}")
+            format!("{time}{}{message}", "  ".repeat(line.depth))
         })
         .collect();
     lines.join("\n")
+}
+
+/// Timeline of the steps laid out for the width: a row for each step with its name, its own
+/// time and a bar of when it ran, filled when the time was its own. The steps without own
+/// time are only counted, unless asked for.
+fn timeline_text(timeline: &Timeline, zeros: bool, width: u16) -> Text<'static> {
+    let shown: Vec<&Step> = timeline
+        .steps
+        .iter()
+        .filter(|step| zeros || step.own_time() >= MIN_OWN_TIME)
+        .collect();
+    let label = |step: &Step| format!("{}{}", "  ".repeat(step.depth), step.name);
+    let name_width = shown
+        .iter()
+        .map(|step| label(step).chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(4, STEP_NAME_WIDTH);
+    let time_width = shown
+        .iter()
+        .map(|step| millis(step.own_time()).len())
+        .max()
+        .unwrap_or(0)
+        .max(3);
+    let bar_width = usize::from(width)
+        .saturating_sub(name_width + time_width + 4)
+        .max(MIN_BAR_WIDTH);
+    let mut lines = vec![
+        Line::from(format!(
+            "{:<name_width$}  {:>time_width$}  0{:>width$}",
+            "step",
+            "own",
+            millis(timeline.end),
+            width = bar_width - 1
+        ))
+        .dim(),
+    ];
+    for step in shown.iter().copied() {
+        let mut spans = vec![Span::from(format!(
+            "{:<name_width$}  {:>time_width$}  ",
+            cut(&label(step), name_width),
+            millis(step.own_time())
+        ))];
+        spans.extend(bar(step, timeline.end, bar_width));
+        lines.push(Line::from(spans));
+    }
+    let hidden = timeline.steps.len() - shown.len();
+    let mut footer = String::from("m to see the messages");
+    if hidden > 0 {
+        let steps = if hidden == 1 { "step" } else { "steps" };
+        footer = format!("… {hidden} {steps} without time of their own, z to show them · {footer}");
+    }
+    lines.push(Line::from(footer).dim());
+    Text::from(lines)
+}
+
+/// What a cell of the bar of a step shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    /// Before or after the step.
+    Outside,
+    /// While the step waited for the steps it called.
+    Calling,
+    /// While the time was its own.
+    Own,
+}
+
+/// Bar of when the step ran, in cells of the width for the time from the start of the
+/// search to its end.
+fn bar(step: &Step, end: f64, width: usize) -> Vec<Span<'static>> {
+    let scale = width as f64 / if end > 0.0 { end } else { 1.0 };
+    // Cells of a time span, at least one even if it took no time
+    let cells = |start: f64, end: f64| {
+        let first = ((start * scale).floor() as usize).min(width - 1);
+        let last = ((end * scale).ceil() as usize).clamp(first + 1, width);
+        first..last
+    };
+    let mut row = vec![Cell::Outside; width];
+    row[cells(step.start, step.end)].fill(Cell::Calling);
+    for &(start, end) in &step.own {
+        if end > start {
+            row[cells(start, end)].fill(Cell::Own);
+        }
+    }
+    let color = STEP_COLORS[step.depth % STEP_COLORS.len()];
+    let used = row
+        .iter()
+        .rposition(|&cell| cell != Cell::Outside)
+        .map_or(0, |last| last + 1);
+    row[..used]
+        .chunk_by(|a, b| a == b)
+        .map(|cells| match cells[0] {
+            Cell::Outside => Span::from(" ".repeat(cells.len())),
+            Cell::Calling => Span::from("─".repeat(cells.len())).fg(color).dim(),
+            Cell::Own => Span::from("█".repeat(cells.len())).fg(color),
+        })
+        .collect()
+}
+
+/// Time in milliseconds, with decimals only when it is short.
+fn millis(time: f64) -> String {
+    if time.fract() == 0.0 || time >= 100.0 {
+        format!("{time:.0} ms")
+    } else if time >= 1.0 {
+        format!("{time:.1} ms")
+    } else {
+        format!("{time:.3} ms")
+    }
+}
+
+/// The text up to the width, with an ellipsis when it is cut.
+fn cut(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
 }
 
 /// Text of a JSON value, without quotes for strings.
@@ -382,6 +582,13 @@ mod test {
     use serde_json::json;
 
     use super::*;
+
+    /// Text of the detail of the view, as laid out for a pane of 80 columns.
+    fn detail(view: &ResultsView, outcome: &SearchOutcome) -> String {
+        let text = view.detail(outcome, 80);
+        let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
+        lines.join("\n")
+    }
 
     fn render_state(search: &SearchState) -> String {
         let mut terminal = Terminal::new(TestBackend::new(80, 7)).unwrap();
@@ -488,7 +695,7 @@ mod test {
     fn test_scroll_stays_in_the_detail() {
         let outcome = outcome();
         let mut view = ResultsView::default();
-        let lines = view.detail(&outcome).lines().count();
+        let lines = detail(&view, &outcome).lines().count();
         (0..10).for_each(|_| view.update(ResultsMsg::ScrollDown, Some(&outcome)));
         assert_eq!(usize::from(view.scroll), lines - 1);
         view.update(ResultsMsg::ScrollUp, Some(&outcome));
@@ -499,11 +706,11 @@ mod test {
     fn test_raw_shows_the_whole_response() {
         let outcome = outcome();
         let mut view = ResultsView::default();
-        assert!(view.detail(&outcome).contains("id:doc:doc::1"));
-        assert!(!view.detail(&outcome).contains("totalCount"));
+        assert!(detail(&view, &outcome).contains("id:doc:doc::1"));
+        assert!(!detail(&view, &outcome).contains("totalCount"));
         view.update(ResultsMsg::ToggleRaw, Some(&outcome));
         assert!(view.is_raw());
-        assert!(view.detail(&outcome).contains("totalCount"));
+        assert!(detail(&view, &outcome).contains("totalCount"));
     }
 
     fn with_features() -> SearchOutcome {
@@ -539,14 +746,14 @@ mod test {
         view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
         assert!(view.shows_features());
         assert_eq!(
-            view.detail(&outcome),
+            detail(&view, &outcome),
             "Summary features (1)\n  firstPhase   1.5\n\n\
              Rank features (4)\n  bm25(title)  1.5\n  nativeRank   0.25\n  … 2 at 0, z to show them"
         );
         // The ones at zero can be shown, they are not hidden without features
         view.update(ResultsMsg::ToggleZeros, Some(&outcome));
         assert_eq!(
-            view.detail(&outcome),
+            detail(&view, &outcome),
             "Summary features (1)\n  firstPhase        1.5\n\n\
              Rank features (4)\n  bm25(body)        0\n  bm25(title)       1.5\n  \
              fieldMatch(body)  0.0\n  nativeRank        0.25"
@@ -555,7 +762,7 @@ mod test {
         // Sorted by value, the highest first
         view.update(ResultsMsg::ToggleOrder, Some(&outcome));
         assert_eq!(
-            view.detail(&outcome),
+            detail(&view, &outcome),
             "Summary features (1, by value)\n  firstPhase   1.5\n\n\
              Rank features (4, by value)\n  bm25(title)  1.5\n  nativeRank   0.25\n  \
              … 2 at 0, z to show them"
@@ -567,7 +774,7 @@ mod test {
         view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
         assert!(view.shows_features() && !view.is_raw());
         view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
-        assert!(view.detail(&outcome).contains("\"title\": \"Vespa\""));
+        assert!(detail(&view, &outcome).contains("\"title\": \"Vespa\""));
     }
 
     #[test]
@@ -623,15 +830,122 @@ mod test {
         }
     }
 
+    /// Search with a trace with timestamps, through searchers and a content node.
+    fn timed() -> SearchOutcome {
+        let invoke = |searcher: &str, timestamp: u32| {
+            json!({
+                "message": format!("Invoke searcher 'com.example.{searcher} in vespa'"),
+                "timestamp": timestamp
+            })
+        };
+        let back = |searcher: &str, timestamp: u32| {
+            json!({
+                "message": format!("Return searcher 'com.example.{searcher} in vespa'"),
+                "timestamp": timestamp
+            })
+        };
+        let response = json!({
+            "trace": {"children": [
+                {"message": "Using query profile 'default'"},
+                {"children": [
+                    invoke("StatisticsSearcher", 0),
+                    invoke("ParsingSearcher", 0),
+                    {"message": "Query parsed", "timestamp": 4},
+                    invoke("IdleSearcher", 4),
+                    invoke("ClusterSearcher", 4),
+                    {"message": [{
+                        "distribution-key": 0, "document-type": "doc", "duration_ms": 2.0
+                    }], "timestamp": 8},
+                    back("ClusterSearcher", 10),
+                    back("IdleSearcher", 10),
+                    back("ParsingSearcher", 10),
+                    back("StatisticsSearcher", 16)
+                ]}
+            ]},
+            "root": {"relevance": 1.0, "fields": {"totalCount": 0}}
+        });
+        SearchOutcome {
+            response: serde_json::from_value(response).unwrap(),
+            elapsed: Duration::from_millis(20),
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn test_the_timeline() {
+        let outcome = timed();
+        let mut view = ResultsView::showing(Detail::Trace, 0);
+        let timeline = detail(&view, &outcome);
+        let names: Vec<_> = timeline
+            .lines()
+            .map(|line| line.split("  ").next().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "step",
+                "StatisticsSearcher",
+                "ParsingSearcher",
+                "ClusterSearcher",
+                "",
+                "… 1 step without time of their own, z to show them · m to see the messages"
+            ]
+        );
+        assert!(timeline.contains("  content node 0 (doc)  2 ms"));
+
+        // With the steps without own time
+        view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        let timeline = detail(&view, &outcome);
+        assert!(
+            timeline
+                .lines()
+                .any(|line| line.starts_with("IdleSearcher ") && line.contains(" 0 ms "))
+        );
+        assert!(timeline.ends_with("m to see the messages"));
+
+        // The messages, without the calls to the searchers that are in the timeline
+        view.update(ResultsMsg::ToggleMessages, Some(&outcome));
+        assert_eq!(
+            detail(&view, &outcome),
+            "m to see the timeline\n          \
+             Using query profile 'default'\n    \
+             4 ms    Query parsed\n    \
+             8 ms    [{\"distribution-key\":0,\"document-type\":\"doc\",\"duration_ms\":2.0}]"
+        );
+        view.update(ResultsMsg::ToggleMessages, Some(&outcome));
+        assert!(detail(&view, &outcome).starts_with("step"));
+
+        // Only in the trace
+        let mut view = ResultsView::default();
+        view.update(ResultsMsg::ToggleMessages, Some(&outcome));
+        view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        assert_eq!(view, ResultsView::default());
+    }
+
+    #[test]
+    fn test_render_the_timeline() {
+        let search = SearchState::Done(Arc::new(timed()));
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                let view = ResultsView::showing(Detail::Trace, 0);
+                render(&search, &view, frame, frame.area(), true);
+            })
+            .unwrap();
+        assert_snapshot!(terminal.backend());
+    }
+
     #[test]
     fn test_the_trace() {
         let outcome = traced();
         let mut view = ResultsView::default();
         view.update(ResultsMsg::ToggleTrace, Some(&outcome));
         assert_eq!(view.detail_shown(), Detail::Trace);
+        // Without timestamps there is no timeline
         assert_eq!(
-            view.detail(&outcome),
-            "Using query profile 'default'\n  \
+            detail(&view, &outcome),
+            "Add trace.timestamps=true to the parameters to see how long each step took.\n\
+             Using query profile 'default'\n  \
              Query tree: WEAKAND{\n      WORD{\"vespa\"}\n    }\n  \
              [{\"distribution-key\":0,\"duration_ms\":0.3}]\n\
              Query time: 3 ms"
@@ -647,10 +961,7 @@ mod test {
     #[test]
     fn test_response_without_trace() {
         let view = ResultsView::showing(Detail::Trace, 0);
-        assert!(
-            view.detail(&outcome())
-                .starts_with("The response has no trace.")
-        );
+        assert!(detail(&view, &outcome()).starts_with("The response has no trace."));
     }
 
     #[test]
@@ -670,10 +981,7 @@ mod test {
     fn test_hit_without_features() {
         let view = ResultsView::showing(Detail::Features, 1);
         assert_eq!(view.selected(), 1);
-        assert!(
-            view.detail(&outcome())
-                .starts_with("The hit has no features.")
-        );
+        assert!(detail(&view, &outcome()).starts_with("The hit has no features."));
     }
 
     #[test]

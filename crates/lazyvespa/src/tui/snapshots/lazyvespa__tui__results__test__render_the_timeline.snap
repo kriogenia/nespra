@@ -1,0 +1,14 @@
+---
+source: crates/lazyvespa/src/tui/results.rs
+expression: terminal.backend()
+---
+"┌ Results ─────────────────────────────────────────────────────────────────────┐"
+"│0 hits · 20 ms round trip                                                     │"
+"│step                     own  0                                          16 ms│"
+"│StatisticsSearcher      6 ms  ──────────────────────────────██████████████████│"
+"│ParsingSearcher         4 ms  ████████████──────────────────                  │"
+"│ClusterSearcher         4 ms              ██████──────██████                  │"
+"│  content node 0 (doc)  2 ms                    ██████                        │"
+"│… 1 step without time of their own, z to show them · m to see the messages    │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

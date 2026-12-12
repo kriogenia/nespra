@@ -8,6 +8,10 @@ use super::query::QueryRequest;
 /// Parameter setting how detailed the trace is, from 1 to 9. No trace when not set or 0.
 pub const TRACE_LEVEL: &str = "trace.level";
 
+/// Parameter adding to each message of the trace when it was written, in milliseconds
+/// since the search started, which the [timeline](super::timeline) needs.
+pub const TRACE_TIMESTAMPS: &str = "trace.timestamps";
+
 /// Level asked for when the request has no trace: how the query was parsed and
 /// transformed, and the times of the content nodes, without every searcher invoked.
 pub const DEFAULT_LEVEL: u8 = 3;
@@ -21,23 +25,31 @@ pub fn traces(request: &QueryRequest) -> bool {
     }
 }
 
-/// The request asking also for a trace of the [default level](DEFAULT_LEVEL).
+/// The request asking also for a trace of the [default level](DEFAULT_LEVEL), with the
+/// timestamps of its messages.
 pub fn with_trace(request: &QueryRequest) -> QueryRequest {
     let mut request = request.clone();
     request
         .extra_fields
         .insert(TRACE_LEVEL.to_string(), Value::from(DEFAULT_LEVEL));
     request
+        .extra_fields
+        .entry(TRACE_TIMESTAMPS.to_string())
+        .or_insert(Value::Bool(true));
+    request
 }
 
 /// A message of the trace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TraceLine {
     /// How deep in the tree of the trace the message is, from 0.
     pub depth: usize,
     /// Text of the message, or its JSON when it is data, like the times of the content
     /// nodes. It can have several lines.
     pub message: String,
+    /// When it was written, in milliseconds since the search started, if the trace has
+    /// [timestamps](TRACE_TIMESTAMPS).
+    pub timestamp: Option<f64>,
 }
 
 /// Messages of the trace in the order they were written, with their depth in its tree.
@@ -54,7 +66,12 @@ fn collect(node: &Value, depth: usize, lines: &mut Vec<TraceLine>) {
             Value::String(text) => text.trim_end().to_string(),
             data => data.to_string(),
         };
-        lines.push(TraceLine { depth, message });
+        let timestamp = node.get("timestamp").and_then(Value::as_f64);
+        lines.push(TraceLine {
+            depth,
+            message,
+            timestamp,
+        });
     }
     for child in node
         .get("children")
@@ -85,6 +102,7 @@ mod test {
         let with = with_trace(&request);
         assert!(traces(&with));
         assert_eq!(with.extra_fields[TRACE_LEVEL], json!(3));
+        assert_eq!(with.extra_fields[TRACE_TIMESTAMPS], json!(true));
 
         for (level, traced) in [
             (json!(5), true),
@@ -110,23 +128,24 @@ mod test {
                         {"message": [{"distribution-key": 0, "duration_ms": 0.28}]}
                     ]}
                 ]},
-                {"message": "Query time: 8 ms"}
+                {"message": "Query time: 8 ms", "timestamp": 9}
             ]
         });
         let lines: Vec<_> = lines(&trace)
             .into_iter()
-            .map(|line| (line.depth, line.message))
+            .map(|line| (line.depth, line.message, line.timestamp))
             .collect();
         assert_eq!(
             lines,
             [
-                (0, "Using query profile 'default'".to_string()),
-                (1, "Query parsed to: select *".to_string()),
+                (0, "Using query profile 'default'".to_string(), None),
+                (1, "Query parsed to: select *".to_string(), None),
                 (
                     2,
-                    r#"[{"distribution-key":0,"duration_ms":0.28}]"#.to_string()
+                    r#"[{"distribution-key":0,"duration_ms":0.28}]"#.to_string(),
+                    None
                 ),
-                (0, "Query time: 8 ms".to_string()),
+                (0, "Query time: 8 ms".to_string(), Some(9.0)),
             ]
         );
     }
