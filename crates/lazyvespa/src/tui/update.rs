@@ -199,7 +199,7 @@ fn search_page(model: &mut Model, page: Page) -> Vec<Effect> {
     };
     match model.page_request(page) {
         Ok(request) => {
-            let id = model.start_search(request.clone());
+            let id = model.start_page_search(request.clone());
             model.set_notice(Notice::Info("Searching…".to_string()));
             vec![Effect::Search { id, vespa, request }]
         }
@@ -775,9 +775,37 @@ mod test {
         assert!(press(&mut model, KeyCode::Char('f')).is_empty());
         assert!(model.results().shows_features());
 
-        // And the pages keep asking for them
+        // And the pages keep asking for them, showing them
+        let _ = press(&mut model, KeyCode::Char('z'));
         let effects = press(&mut model, KeyCode::Char(']'));
         assert!(ranking::lists_features(searched_request(&effects)));
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 3,
+                result: Ok(hits()),
+            },
+        );
+        assert!(model.results().shows_features());
+        assert_eq!(model.results().selected(), 0);
+    }
+
+    #[test]
+    fn test_a_new_query_shows_the_fields() {
+        let mut model = connected();
+        let _ = update(&mut model, Message::RunQuery);
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 1,
+                result: Ok(hits()),
+            },
+        );
+        let _ = press(&mut model, KeyCode::Char('r'));
+        let _ = press(&mut model, KeyCode::Char(']'));
+        assert!(model.results().is_raw());
+        let _ = update(&mut model, Message::RunQuery);
+        assert!(!model.results().is_raw());
     }
 
     #[test]

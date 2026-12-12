@@ -58,6 +58,16 @@ impl ResultsView {
         }
     }
 
+    /// The same view of other results, like another page: from their first hit, showing
+    /// the same, fields, features or the whole response.
+    pub fn for_other_results(&self) -> Self {
+        ResultsView {
+            selected: 0,
+            scroll: 0,
+            ..*self
+        }
+    }
+
     /// Whether the features of the hit are shown instead of its fields.
     pub fn shows_features(&self) -> bool {
         self.features
@@ -487,6 +497,25 @@ mod test {
         let mut view = ResultsView::default();
         view.update(ResultsMsg::ToggleZeros, Some(&outcome));
         assert_eq!(view, ResultsView::default());
+    }
+
+    #[test]
+    fn test_the_view_of_other_results() {
+        let outcome = with_features();
+        let mut view = ResultsView::features_of(0);
+        view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        view.update(ResultsMsg::ScrollDown, Some(&outcome));
+        let other = ResultsView {
+            selected: 2,
+            ..view
+        }
+        .for_other_results();
+        assert_eq!((other.selected(), other.scroll), (0, 0));
+        assert!(other.shows_features() && other.zeros);
+
+        let mut raw = ResultsView::default();
+        raw.update(ResultsMsg::ToggleRaw, Some(&outcome));
+        assert!(raw.for_other_results().is_raw());
     }
 
     #[test]

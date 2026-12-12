@@ -405,6 +405,15 @@ impl Model {
         Ok((!ranking::lists_features(query)).then(|| ranking::with_features(query)))
     }
 
+    /// Starts the search of another page of the results, returning its identifier. Its
+    /// results are shown as the current ones, like their features.
+    pub(super) fn start_page_search(&mut self, request: QueryRequest) -> u64 {
+        let view = self.results.for_other_results();
+        let id = self.start_search(request);
+        self.results = view;
+        id
+    }
+
     /// Starts a search of the features of the hits, returning its identifier. Its
     /// results open on the features of the hit selected now.
     pub(super) fn start_features_search(&mut self, request: QueryRequest) -> u64 {
