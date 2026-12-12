@@ -49,6 +49,9 @@ pub enum Message {
     RunQuery,
     /// Search the page next to the one of the results shown.
     Page(Page),
+    /// Show the ranking features of the hits, searching them again to get them if
+    /// needed.
+    ShowFeatures,
     /// Result of a search.
     SearchDone {
         /// Identifier of the search.

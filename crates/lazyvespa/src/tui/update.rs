@@ -6,6 +6,7 @@ use super::{
     model::{Notice, Overlay, Pane},
     palette::{self, Command},
     query_editor::{EditorMsg, Focus},
+    results::ResultsMsg,
     saved_picker::SavedChoice,
 };
 use crate::core::search::Page;
@@ -91,6 +92,7 @@ pub fn update(model: &mut Model, message: Message) -> Vec<Effect> {
         Message::TargetOpened(Err(error)) => model.set_notice(Notice::Error(error)),
         Message::RunQuery => return run_query(model),
         Message::Page(page) => return search_page(model, page),
+        Message::ShowFeatures => return show_features(model),
         Message::SearchDone { id, result } => {
             let notice = match &result {
                 Ok(outcome) => Notice::Info(format!(
@@ -197,9 +199,34 @@ fn search_page(model: &mut Model, page: Page) -> Vec<Effect> {
     };
     match model.page_request(page) {
         Ok(request) => {
-            let id = model.start_search(request.clone());
+            let id = model.start_page_search(request.clone());
             model.set_notice(Notice::Info("Searching…".to_string()));
             vec![Effect::Search { id, vespa, request }]
+        }
+        Err(reason) => {
+            model.set_notice(Notice::Info(reason.to_string()));
+            Vec::new()
+        }
+    }
+}
+
+/// Shows the ranking features of the hits, searching the results again asking for them
+/// when they were not requested.
+fn show_features(model: &mut Model) -> Vec<Effect> {
+    let Some(vespa) = model.target().map(|active| active.connection.vespa.clone()) else {
+        return Vec::new();
+    };
+    match model.features_request() {
+        Ok(Some(request)) => {
+            let id = model.start_features_search(request.clone());
+            model.set_notice(Notice::Info(
+                "Searching with the rank features…".to_string(),
+            ));
+            vec![Effect::Search { id, vespa, request }]
+        }
+        Ok(None) => {
+            model.update_results(ResultsMsg::ToggleFeatures);
+            Vec::new()
         }
         Err(reason) => {
             model.set_notice(Notice::Info(reason.to_string()));
@@ -297,6 +324,8 @@ mod test {
         health::{Deployment, HealthCheck},
         history::Histories,
         query::QueryDraft,
+        query::QueryRequest,
+        ranking,
         saved::SavedQueries,
         search::SearchOutcome,
         store::StoreError,
@@ -688,6 +717,110 @@ mod test {
         assert!(update(&mut model, Message::Page(Page::Next)).is_empty());
         let effects = update(&mut model, Message::Page(Page::Previous));
         assert_eq!(page_offset(&effects), Some(0));
+    }
+
+    /// Outcome with three hits.
+    fn hits() -> Arc<SearchOutcome> {
+        let hits: Vec<_> = (1..=3)
+            .map(|i| serde_json::json!({"id": format!("id:doc:doc::{i}"), "relevance": 1.0}))
+            .collect();
+        let response = serde_json::from_value(serde_json::json!({
+            "root": {"relevance": 1.0, "fields": {"totalCount": 30}, "children": hits}
+        }));
+        Arc::new(SearchOutcome {
+            response: response.unwrap(),
+            elapsed: Duration::from_millis(12),
+            offset: 0,
+        })
+    }
+
+    /// Request of the only effect, which must be a search.
+    fn searched_request(effects: &[Effect]) -> &QueryRequest {
+        let [Effect::Search { request, .. }] = effects else {
+            panic!("only a search must be run, got {effects:?}");
+        };
+        request
+    }
+
+    #[test]
+    fn test_show_the_features_of_the_hits() {
+        let mut model = connected();
+        let _ = update(&mut model, Message::RunQuery);
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 1,
+                result: Ok(hits()),
+            },
+        );
+        let _ = press(&mut model, KeyCode::Char('j'));
+
+        // The results are searched again asking for the features, without the history
+        let effects = press(&mut model, KeyCode::Char('f'));
+        assert!(ranking::lists_features(searched_request(&effects)));
+        assert_eq!(model.history().len(), 1);
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 2,
+                result: Ok(hits()),
+            },
+        );
+        assert!(model.results().shows_features());
+        assert_eq!(model.results().selected(), 1);
+
+        // Once they are there, the key switches between the fields and the features
+        assert!(press(&mut model, KeyCode::Char('f')).is_empty());
+        assert!(!model.results().shows_features());
+        assert!(press(&mut model, KeyCode::Char('f')).is_empty());
+        assert!(model.results().shows_features());
+
+        // And the pages keep asking for them, showing them
+        let _ = press(&mut model, KeyCode::Char('z'));
+        let effects = press(&mut model, KeyCode::Char(']'));
+        assert!(ranking::lists_features(searched_request(&effects)));
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 3,
+                result: Ok(hits()),
+            },
+        );
+        assert!(model.results().shows_features());
+        assert_eq!(model.results().selected(), 0);
+    }
+
+    #[test]
+    fn test_a_new_query_shows_the_fields() {
+        let mut model = connected();
+        let _ = update(&mut model, Message::RunQuery);
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 1,
+                result: Ok(hits()),
+            },
+        );
+        let _ = press(&mut model, KeyCode::Char('r'));
+        let _ = press(&mut model, KeyCode::Char(']'));
+        assert!(model.results().is_raw());
+        let _ = update(&mut model, Message::RunQuery);
+        assert!(!model.results().is_raw());
+    }
+
+    #[test]
+    fn test_features_need_a_finished_search() {
+        let mut model = connected();
+        assert!(update(&mut model, Message::ShowFeatures).is_empty());
+        assert_eq!(
+            model.notice(),
+            Some(&Notice::Info(
+                "Run a query to see the features of its hits".to_string()
+            ))
+        );
+        let _ = update(&mut model, Message::RunQuery);
+        assert!(update(&mut model, Message::ShowFeatures).is_empty());
+        assert!(matches!(model.search(), SearchState::Running(1)));
     }
 
     #[test]

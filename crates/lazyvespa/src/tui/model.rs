@@ -16,6 +16,7 @@ use crate::core::{
     health::{Deployment, HealthCheck},
     history::{Histories, History},
     query::{QueryDraft, QueryRequest},
+    ranking,
     saved::SavedQueries,
     search::{self, Page, SearchOutcome},
     store::StoreError,
@@ -385,6 +386,41 @@ impl Model {
             Page::Next => "This is the last page",
             Page::Previous => "This is the first page",
         })
+    }
+
+    /// Request of the last search asking for the features of the hits, `None` when it
+    /// already asks for them.
+    ///
+    /// # Errors
+    ///
+    /// Why the features cannot be requested, to tell the user.
+    pub(super) fn features_request(&self) -> Result<Option<QueryRequest>, &'static str> {
+        let query = self
+            .query
+            .as_ref()
+            .ok_or("Run a query to see the features of its hits")?;
+        if matches!(self.search, SearchState::Running(_)) {
+            return Err("Wait for the search to finish");
+        }
+        Ok((!ranking::lists_features(query)).then(|| ranking::with_features(query)))
+    }
+
+    /// Starts the search of another page of the results, returning its identifier. Its
+    /// results are shown as the current ones, like their features.
+    pub(super) fn start_page_search(&mut self, request: QueryRequest) -> u64 {
+        let view = self.results.for_other_results();
+        let id = self.start_search(request);
+        self.results = view;
+        id
+    }
+
+    /// Starts a search of the features of the hits, returning its identifier. Its
+    /// results open on the features of the hit selected now.
+    pub(super) fn start_features_search(&mut self, request: QueryRequest) -> u64 {
+        let selected = self.results.selected();
+        let id = self.start_search(request);
+        self.results = ResultsView::features_of(selected);
+        id
     }
 
     /// History of the queries run against the current target.
