@@ -15,9 +15,9 @@ use crate::core::{
     connection::ActiveTarget,
     health::{Deployment, HealthCheck},
     history::{Histories, History},
-    query::QueryDraft,
+    query::{QueryDraft, QueryRequest},
     saved::SavedQueries,
-    search::SearchOutcome,
+    search::{self, Page, SearchOutcome},
     store::StoreError,
 };
 
@@ -31,6 +31,8 @@ pub struct Model {
     notice: Option<Notice>,
     editor: QueryEditor,
     search: SearchState,
+    /// Request of the search shown or running, to ask for its other pages.
+    query: Option<QueryRequest>,
     searches: u64,
     results: ResultsView,
     pane: Pane,
@@ -256,6 +258,7 @@ impl Model {
     pub(super) fn set_target(&mut self, target: ActiveTarget) {
         self.target = Some(target);
         self.search = SearchState::Idle;
+        self.query = None;
         self.results = ResultsView::default();
         // The answers of the pending requests are about the previous target
         self.health.reset();
@@ -337,8 +340,9 @@ impl Model {
         self.results.update(message, outcome);
     }
 
-    /// Starts a new search, returning its identifier.
-    pub(super) fn start_search(&mut self) -> u64 {
+    /// Starts a new search of the request, returning its identifier.
+    pub(super) fn start_search(&mut self, request: QueryRequest) -> u64 {
+        self.query = Some(request);
         self.searches += 1;
         self.search = SearchState::Running(self.searches);
         self.results = ResultsView::default();
@@ -359,6 +363,28 @@ impl Model {
             Err(error) => SearchState::Failed(error),
         };
         true
+    }
+
+    /// Request of a page next to the one of the last search.
+    ///
+    /// # Errors
+    ///
+    /// Why there is no such page, to tell the user.
+    pub(super) fn page_request(&self, page: Page) -> Result<QueryRequest, &'static str> {
+        let query = self.query.as_ref().ok_or("Run a query to see its pages")?;
+        let total = match (&self.search, page) {
+            (SearchState::Running(_), _) => return Err("Wait for the search to finish"),
+            (SearchState::Done(outcome), Page::Next) => {
+                u64::try_from(outcome.response.total_count()).unwrap_or(0)
+            }
+            // Without results there is no next page, but going back still makes sense
+            (_, Page::Next) => 0,
+            (_, Page::Previous) => u64::MAX,
+        };
+        search::page(query, total, page).ok_or(match page {
+            Page::Next => "This is the last page",
+            Page::Previous => "This is the first page",
+        })
     }
 
     /// History of the queries run against the current target.
