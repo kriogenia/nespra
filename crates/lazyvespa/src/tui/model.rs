@@ -6,7 +6,7 @@ use super::{
     history_picker::HistoryPicker,
     palette::Palette,
     query_editor::QueryEditor,
-    results::{ResultsMsg, ResultsView},
+    results::{Detail, ResultsMsg, ResultsView},
     saved_picker::SavedPicker,
     target_picker::TargetPicker,
 };
@@ -20,6 +20,7 @@ use crate::core::{
     saved::SavedQueries,
     search::{self, Page, SearchOutcome},
     store::StoreError,
+    trace,
 };
 
 /// State of the whole application.
@@ -115,6 +116,25 @@ pub enum Pane {
     Editor,
     /// The results of the search.
     Results,
+}
+
+/// Data about the search that Vespa only returns when asked, to see what it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inspection {
+    /// The ranking features of the hits.
+    Features,
+    /// The trace of the search.
+    Trace,
+}
+
+impl Inspection {
+    /// Detail of the results showing it.
+    pub fn detail(self) -> Detail {
+        match self {
+            Inspection::Features => Detail::Features,
+            Inspection::Trace => Detail::Trace,
+        }
+    }
 }
 
 /// State of the last search.
@@ -388,21 +408,31 @@ impl Model {
         })
     }
 
-    /// Request of the last search asking for the features of the hits, `None` when it
-    /// already asks for them.
+    /// Request of the last search asking for what the inspection shows, `None` when it
+    /// already asks for it.
     ///
     /// # Errors
     ///
-    /// Why the features cannot be requested, to tell the user.
-    pub(super) fn features_request(&self) -> Result<Option<QueryRequest>, &'static str> {
-        let query = self
-            .query
-            .as_ref()
-            .ok_or("Run a query to see the features of its hits")?;
+    /// Why it cannot be requested, to tell the user.
+    pub(super) fn inspection_request(
+        &self,
+        inspection: Inspection,
+    ) -> Result<Option<QueryRequest>, &'static str> {
+        let query = self.query.as_ref().ok_or(match inspection {
+            Inspection::Features => "Run a query to see the features of its hits",
+            Inspection::Trace => "Run a query to see its trace",
+        })?;
         if matches!(self.search, SearchState::Running(_)) {
             return Err("Wait for the search to finish");
         }
-        Ok((!ranking::lists_features(query)).then(|| ranking::with_features(query)))
+        let request = match inspection {
+            Inspection::Features if !ranking::lists_features(query) => {
+                ranking::with_features(query)
+            }
+            Inspection::Trace if !trace::traces(query) => trace::with_trace(query),
+            _ => return Ok(None),
+        };
+        Ok(Some(request))
     }
 
     /// Starts the search of another page of the results, returning its identifier. Its
@@ -414,12 +444,16 @@ impl Model {
         id
     }
 
-    /// Starts a search of the features of the hits, returning its identifier. Its
-    /// results open on the features of the hit selected now.
-    pub(super) fn start_features_search(&mut self, request: QueryRequest) -> u64 {
+    /// Starts a search of what the inspection shows, returning its identifier. Its
+    /// results open on it, with the hit selected now.
+    pub(super) fn start_inspection_search(
+        &mut self,
+        inspection: Inspection,
+        request: QueryRequest,
+    ) -> u64 {
         let selected = self.results.selected();
         let id = self.start_search(request);
-        self.results = ResultsView::features_of(selected);
+        self.results = ResultsView::showing(inspection.detail(), selected);
         id
     }
 

@@ -5,6 +5,7 @@ use std::fmt;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::model::Inspection;
 use super::{
     Message, history_picker::HistoryMsg, params_form::ParamsMsg, query_editor::EditorMsg,
     results::ResultsMsg, saved_picker::SavedMsg, target_picker::PickerMsg,
@@ -215,8 +216,13 @@ pub const RESULTS: &[Binding] = &[
     },
     Binding {
         keys: &[Key::char('f')],
-        message: Message::ShowFeatures,
+        message: Message::Inspect(Inspection::Features),
         description: "features",
+    },
+    Binding {
+        keys: &[Key::char('t')],
+        message: Message::Inspect(Inspection::Trace),
+        description: "trace",
     },
     Binding {
         keys: &[Key::char('z')],

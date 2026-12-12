@@ -3,7 +3,7 @@ use crossterm::event::KeyEvent;
 use super::{
     Effect, Message, Model,
     keymap::{self, Binding},
-    model::{Notice, Overlay, Pane},
+    model::{Inspection, Notice, Overlay, Pane},
     palette::{self, Command},
     query_editor::{EditorMsg, Focus},
     results::ResultsMsg,
@@ -92,7 +92,7 @@ pub fn update(model: &mut Model, message: Message) -> Vec<Effect> {
         Message::TargetOpened(Err(error)) => model.set_notice(Notice::Error(error)),
         Message::RunQuery => return run_query(model),
         Message::Page(page) => return search_page(model, page),
-        Message::ShowFeatures => return show_features(model),
+        Message::Inspect(inspection) => return inspect(model, inspection),
         Message::SearchDone { id, result } => {
             let notice = match &result {
                 Ok(outcome) => Notice::Info(format!(
@@ -210,22 +210,27 @@ fn search_page(model: &mut Model, page: Page) -> Vec<Effect> {
     }
 }
 
-/// Shows the ranking features of the hits, searching the results again asking for them
-/// when they were not requested.
-fn show_features(model: &mut Model) -> Vec<Effect> {
+/// Shows the data of the inspection, like the ranking features of the hits, searching
+/// the results again asking for it when it was not requested.
+fn inspect(model: &mut Model, inspection: Inspection) -> Vec<Effect> {
     let Some(vespa) = model.target().map(|active| active.connection.vespa.clone()) else {
         return Vec::new();
     };
-    match model.features_request() {
+    match model.inspection_request(inspection) {
         Ok(Some(request)) => {
-            let id = model.start_features_search(request.clone());
-            model.set_notice(Notice::Info(
-                "Searching with the rank features…".to_string(),
-            ));
+            let id = model.start_inspection_search(inspection, request.clone());
+            let notice = match inspection {
+                Inspection::Features => "Searching with the rank features…",
+                Inspection::Trace => "Searching with a trace…",
+            };
+            model.set_notice(Notice::Info(notice.to_string()));
             vec![Effect::Search { id, vespa, request }]
         }
         Ok(None) => {
-            model.update_results(ResultsMsg::ToggleFeatures);
+            model.update_results(match inspection {
+                Inspection::Features => ResultsMsg::ToggleFeatures,
+                Inspection::Trace => ResultsMsg::ToggleTrace,
+            });
             Vec::new()
         }
         Err(reason) => {
@@ -316,7 +321,7 @@ mod test {
     use super::*;
     use std::{sync::Arc, time::Duration};
 
-    use crate::tui::model::SearchState;
+    use crate::tui::{model::SearchState, results::Detail};
 
     use crate::core::{
         config::{Config, Target},
@@ -329,6 +334,7 @@ mod test {
         saved::SavedQueries,
         search::SearchOutcome,
         store::StoreError,
+        trace,
     };
 
     fn press(model: &mut Model, code: KeyCode) -> Vec<Effect> {
@@ -809,9 +815,51 @@ mod test {
     }
 
     #[test]
+    fn test_show_the_trace() {
+        let mut model = connected();
+        let _ = update(&mut model, Message::RunQuery);
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 1,
+                result: Ok(hits()),
+            },
+        );
+
+        let effects = press(&mut model, KeyCode::Char('t'));
+        assert!(trace::traces(searched_request(&effects)));
+        assert_eq!(model.history().len(), 1);
+        let _ = update(
+            &mut model,
+            Message::SearchDone {
+                id: 2,
+                result: Ok(hits()),
+            },
+        );
+        assert_eq!(model.results().detail_shown(), Detail::Trace);
+
+        // Once there, the key switches it, and asking for the features keeps the trace
+        assert!(press(&mut model, KeyCode::Char('t')).is_empty());
+        assert_eq!(model.results().detail_shown(), Detail::Fields);
+        let effects = press(&mut model, KeyCode::Char('f'));
+        let request = searched_request(&effects);
+        assert!(trace::traces(request) && ranking::lists_features(request));
+    }
+
+    #[test]
+    fn test_trace_needs_a_query() {
+        let mut model = connected();
+        assert!(update(&mut model, Message::Inspect(Inspection::Trace)).is_empty());
+        assert_eq!(
+            model.notice(),
+            Some(&Notice::Info("Run a query to see its trace".to_string()))
+        );
+    }
+
+    #[test]
     fn test_features_need_a_finished_search() {
         let mut model = connected();
-        assert!(update(&mut model, Message::ShowFeatures).is_empty());
+        assert!(update(&mut model, Message::Inspect(Inspection::Features)).is_empty());
         assert_eq!(
             model.notice(),
             Some(&Notice::Info(
@@ -819,7 +867,7 @@ mod test {
             ))
         );
         let _ = update(&mut model, Message::RunQuery);
-        assert!(update(&mut model, Message::ShowFeatures).is_empty());
+        assert!(update(&mut model, Message::Inspect(Inspection::Features)).is_empty());
         assert!(matches!(model.search(), SearchState::Running(1)));
     }
 
