@@ -26,6 +26,7 @@ pub struct ResultsView {
     scroll: u16,
     raw: bool,
     features: bool,
+    zeros: bool,
 }
 
 /// Messages of the [`ResultsView`].
@@ -43,6 +44,8 @@ pub enum ResultsMsg {
     ToggleRaw,
     /// Switch between the fields of the hit and its ranking features.
     ToggleFeatures,
+    /// Show or hide the features with a value of zero.
+    ToggleZeros,
 }
 
 impl ResultsView {
@@ -93,6 +96,11 @@ impl ResultsView {
                 self.raw = false;
                 self.scroll = 0;
             }
+            ResultsMsg::ToggleZeros if self.features && !self.raw => {
+                self.zeros = !self.zeros;
+                self.scroll = 0;
+            }
+            ResultsMsg::ToggleZeros => {}
         }
     }
 
@@ -108,7 +116,7 @@ impl ResultsView {
         let hit = outcome.response.hits().get(self.selected);
         let pretty = match hit {
             _ if self.raw => serde_json::to_string_pretty(&outcome.response),
-            Some(hit) if self.features => return features_text(hit),
+            Some(hit) if self.features => return features_text(hit, self.zeros),
             hit => serde_json::to_string_pretty(&hit),
         };
         pretty.unwrap_or_else(|e| format!("Unable to show the JSON: {e}"))
@@ -233,17 +241,20 @@ fn hits_table(hits: &[Value], offset: u32) -> Table<'_> {
     .header(Row::new(["#", "relevance", "id", "source"]).style(Style::new().dim()))
 }
 
-/// Features of the hit as a list of names and values for each kind.
-fn features_text(hit: &Value) -> String {
+/// Features of the hit as a list of names and values for each kind. The ones with a value
+/// of zero are only counted, unless asked for.
+fn features_text(hit: &Value, zeros: bool) -> String {
     let features = ranking::features(hit);
     if features.is_empty() {
         return "The hit has no features.\nAdd ranking.listFeatures=true to the parameters, or \
                 match-features or summary-features to the rank profile."
             .to_string();
     }
+    let shown = |value: &Value| zeros || !ranking::is_zero(value);
     let width = features
         .iter()
         .flat_map(|features| features.values.iter())
+        .filter(|(_, value)| shown(value))
         .map(|(name, _)| name.chars().count())
         .max()
         .unwrap_or(0)
@@ -260,8 +271,13 @@ fn features_text(hit: &Value) -> String {
                 features
                     .values
                     .iter()
+                    .filter(|(_, value)| shown(value))
                     .map(|(name, value)| format!("  {name:<width$}  {value}")),
             );
+            let hidden = features.values.len() + 1 - lines.len();
+            if hidden > 0 {
+                lines.push(format!("  … {hidden} at 0, z to show them"));
+            }
             lines.join("\n")
         })
         .collect();
@@ -420,7 +436,10 @@ mod test {
                     "relevance": 1.5,
                     "fields": {
                         "title": "Vespa",
-                        "rankfeatures": {"nativeRank": 0.25, "bm25(title)": 1.5},
+                        "rankfeatures": {
+                            "nativeRank": 0.25, "bm25(title)": 1.5,
+                            "fieldMatch(body)": 0.0, "bm25(body)": 0
+                        },
                         "summaryfeatures": {"firstPhase": 1.5}
                     }
                 }]
@@ -442,8 +461,17 @@ mod test {
         assert_eq!(
             view.detail(&outcome),
             "Summary features (1)\n  firstPhase   1.5\n\n\
-             Rank features (2)\n  bm25(title)  1.5\n  nativeRank   0.25"
+             Rank features (4)\n  bm25(title)  1.5\n  nativeRank   0.25\n  … 2 at 0, z to show them"
         );
+        // The ones at zero can be shown, they are not hidden without features
+        view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        assert_eq!(
+            view.detail(&outcome),
+            "Summary features (1)\n  firstPhase        1.5\n\n\
+             Rank features (4)\n  bm25(body)        0\n  bm25(title)       1.5\n  \
+             fieldMatch(body)  0.0\n  nativeRank        0.25"
+        );
+        view.update(ResultsMsg::ToggleZeros, Some(&outcome));
         // The raw response replaces the features, and the other way around
         view.update(ResultsMsg::ToggleRaw, Some(&outcome));
         assert!(!view.shows_features() && view.is_raw());
@@ -451,6 +479,14 @@ mod test {
         assert!(view.shows_features() && !view.is_raw());
         view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
         assert!(view.detail(&outcome).contains("\"title\": \"Vespa\""));
+    }
+
+    #[test]
+    fn test_zeros_only_with_the_features() {
+        let outcome = with_features();
+        let mut view = ResultsView::default();
+        view.update(ResultsMsg::ToggleZeros, Some(&outcome));
+        assert_eq!(view, ResultsView::default());
     }
 
     #[test]

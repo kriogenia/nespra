@@ -68,6 +68,12 @@ pub struct Features<'a> {
     pub values: Vec<(&'a str, &'a Value)>,
 }
 
+/// Whether the value of a feature is zero, the value of most of the rank features of a
+/// hit, like the ones of the fields the query did not match.
+pub fn is_zero(value: &Value) -> bool {
+    value.as_f64() == Some(0.0)
+}
+
 /// Features of the hit, of the kinds it has.
 pub fn features(hit: &Value) -> Vec<Features<'_>> {
     FeatureKind::ALL
@@ -124,6 +130,16 @@ mod test {
             features[0].values[1],
             ("tensor", &json!({"type": "tensor(x[1])"}))
         );
+    }
+
+    #[test]
+    fn test_zero_values() {
+        for zero in [json!(0), json!(0.0), json!(-0.0)] {
+            assert!(is_zero(&zero), "{zero}");
+        }
+        for value in [json!(1e-9), json!("0"), json!({"cells": []}), json!(null)] {
+            assert!(!is_zero(&value), "{value}");
+        }
     }
 
     #[test]

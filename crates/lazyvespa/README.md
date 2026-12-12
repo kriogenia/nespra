@@ -114,6 +114,7 @@ Press `?` to see the keys available at any moment. The footer shows the most use
 | `Ctrl+D` `Ctrl+U`, `PgDn` `PgUp` | Scroll the fields of the hit |
 | `r` | Toggle the raw JSON response |
 | `f` | Toggle the ranking features of the hit, searching them again with `ranking.listFeatures` if needed |
+| `z` | Show / hide the features with a value of zero, hidden by default |
 | `]` / `[` | Search the next / previous page of the results |
 | `T` | Pick a target |
 | `H` | Pick a query from the history of the target |

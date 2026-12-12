@@ -219,6 +219,11 @@ pub const RESULTS: &[Binding] = &[
         description: "features",
     },
     Binding {
+        keys: &[Key::char('z')],
+        message: Message::Results(ResultsMsg::ToggleZeros),
+        description: "zero features",
+    },
+    Binding {
         keys: &[Key::char(']')],
         message: Message::Page(Page::Next),
         description: "next page",
