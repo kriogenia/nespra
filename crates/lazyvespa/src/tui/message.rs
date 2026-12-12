@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crossterm::event::KeyEvent;
 
 use super::{
-    history_picker::HistoryMsg, palette::PaletteMsg, query_editor::EditorMsg, results::ResultsMsg,
-    saved_picker::SavedMsg, target_picker::PickerMsg,
+    history_picker::HistoryMsg, model::Inspection, palette::PaletteMsg, query_editor::EditorMsg,
+    results::ResultsMsg, saved_picker::SavedMsg, target_picker::PickerMsg,
 };
 use crate::core::{
     connection::ActiveTarget,
@@ -49,9 +49,9 @@ pub enum Message {
     RunQuery,
     /// Search the page next to the one of the results shown.
     Page(Page),
-    /// Show the ranking features of the hits, searching them again to get them if
-    /// needed.
-    ShowFeatures,
+    /// Show the data of the inspection, like the ranking features of the hits, searching
+    /// them again to get it if needed.
+    Inspect(Inspection),
     /// Result of a search.
     SearchDone {
         /// Identifier of the search.

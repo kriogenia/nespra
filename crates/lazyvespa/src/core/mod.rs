@@ -11,3 +11,4 @@ pub mod ranking;
 pub mod saved;
 pub mod search;
 pub mod store;
+pub mod trace;

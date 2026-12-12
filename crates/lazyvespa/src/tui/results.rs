@@ -1,5 +1,5 @@
 //! Results of the last search: the hits with the detail of the selected one, or the whole
-//! response.
+//! response or its trace.
 
 use ratatui::{
     Frame,
@@ -14,6 +14,7 @@ use super::model::SearchState;
 use crate::core::{
     ranking::{self, FeatureOrder},
     search::SearchOutcome,
+    trace,
 };
 
 /// Widest name of a feature kept in its column, longer ones push their value.
@@ -22,13 +23,33 @@ const FEATURE_NAME_WIDTH: usize = 48;
 /// Lines scrolled at once in the detail.
 const SCROLL_STEP: u16 = 10;
 
+/// What the results view shows next to the hits, or instead of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Detail {
+    /// The selected hit as it came, with its fields.
+    #[default]
+    Fields,
+    /// The ranking features of the selected hit.
+    Features,
+    /// The whole response, instead of the hits.
+    Raw,
+    /// The trace of the search, instead of the hits.
+    Trace,
+}
+
+impl Detail {
+    /// Whether it is about the whole response, so the hits are not shown.
+    fn is_whole_response(self) -> bool {
+        matches!(self, Detail::Raw | Detail::Trace)
+    }
+}
+
 /// State of the results view.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResultsView {
     selected: usize,
     scroll: u16,
-    raw: bool,
-    features: bool,
+    detail: Detail,
     zeros: bool,
     order: FeatureOrder,
 }
@@ -48,6 +69,8 @@ pub enum ResultsMsg {
     ToggleRaw,
     /// Switch between the fields of the hit and its ranking features.
     ToggleFeatures,
+    /// Switch between the hits and the trace of the search.
+    ToggleTrace,
     /// Show or hide the features with a value of zero.
     ToggleZeros,
     /// Sort the features by name or by value.
@@ -55,13 +78,18 @@ pub enum ResultsMsg {
 }
 
 impl ResultsView {
-    /// View of the features of the hit at the index.
-    pub fn features_of(selected: usize) -> Self {
+    /// View showing the detail, with the hit at the index selected.
+    pub fn showing(detail: Detail, selected: usize) -> Self {
         ResultsView {
             selected,
-            features: true,
+            detail,
             ..ResultsView::default()
         }
+    }
+
+    /// What is shown.
+    pub fn detail_shown(&self) -> Detail {
+        self.detail
     }
 
     /// The same view of other results, like another page: from their first hit, showing
@@ -76,7 +104,7 @@ impl ResultsView {
 
     /// Whether the features of the hit are shown instead of its fields.
     pub fn shows_features(&self) -> bool {
-        self.features
+        self.detail == Detail::Features
     }
 
     /// Index of the selected hit.
@@ -86,7 +114,7 @@ impl ResultsView {
 
     /// Whether the whole response is shown instead of the hits.
     pub fn is_raw(&self) -> bool {
-        self.raw
+        self.detail == Detail::Raw
     }
 
     /// Applies a message to the view of the outcome.
@@ -102,26 +130,29 @@ impl ResultsView {
                 self.scroll = self.scroll.saturating_add(SCROLL_STEP).min(last);
             }
             ResultsMsg::ScrollUp => self.scroll = self.scroll.saturating_sub(SCROLL_STEP),
-            ResultsMsg::ToggleRaw => {
-                self.raw = !self.raw;
-                self.features = false;
-                self.scroll = 0;
-            }
-            ResultsMsg::ToggleFeatures => {
-                self.features = !self.features;
-                self.raw = false;
-                self.scroll = 0;
-            }
-            ResultsMsg::ToggleZeros if self.features && !self.raw => {
+            ResultsMsg::ToggleRaw => self.toggle(Detail::Raw),
+            ResultsMsg::ToggleFeatures => self.toggle(Detail::Features),
+            ResultsMsg::ToggleTrace => self.toggle(Detail::Trace),
+            ResultsMsg::ToggleZeros if self.shows_features() => {
                 self.zeros = !self.zeros;
                 self.scroll = 0;
             }
-            ResultsMsg::ToggleOrder if self.features && !self.raw => {
+            ResultsMsg::ToggleOrder if self.shows_features() => {
                 self.order = self.order.toggled();
                 self.scroll = 0;
             }
             ResultsMsg::ToggleZeros | ResultsMsg::ToggleOrder => {}
         }
+    }
+
+    /// Shows the detail, or the fields of the hit if it is already shown.
+    fn toggle(&mut self, detail: Detail) {
+        self.detail = if self.detail == detail {
+            Detail::Fields
+        } else {
+            detail
+        };
+        self.scroll = 0;
     }
 
     /// Selects a hit, showing its detail from the start.
@@ -130,14 +161,17 @@ impl ResultsView {
         self.scroll = 0;
     }
 
-    /// Text of the detail: the selected hit or its features, or the whole response when
-    /// raw.
+    /// Text of the detail: the selected hit or its features, or the whole response or its
+    /// trace.
     fn detail(&self, outcome: &SearchOutcome) -> String {
         let hit = outcome.response.hits().get(self.selected);
-        let pretty = match hit {
-            _ if self.raw => serde_json::to_string_pretty(&outcome.response),
-            Some(hit) if self.features => return features_text(hit, self.zeros, self.order),
-            hit => serde_json::to_string_pretty(&hit),
+        let pretty = match (self.detail, hit) {
+            (Detail::Raw, _) => serde_json::to_string_pretty(&outcome.response),
+            (Detail::Trace, _) => return trace_text(outcome.response.trace.as_ref()),
+            (Detail::Features, Some(hit)) => {
+                return features_text(hit, self.zeros, self.order);
+            }
+            (_, hit) => serde_json::to_string_pretty(&hit),
         };
         pretty.unwrap_or_else(|e| format!("Unable to show the JSON: {e}"))
     }
@@ -177,7 +211,7 @@ pub(super) fn render(
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
             frame.render_widget(summary(outcome), header);
             let detail = Paragraph::new(view.detail(outcome)).scroll((view.scroll, 0));
-            if view.raw {
+            if view.detail.is_whole_response() {
                 frame.render_widget(detail, body);
                 return;
             }
@@ -306,6 +340,28 @@ fn features_text(hit: &Value, zeros: bool, order: FeatureOrder) -> String {
         })
         .collect();
     sections.join("\n\n")
+}
+
+/// Messages of the trace, indented by their depth in it.
+fn trace_text(trace: Option<&Value>) -> String {
+    let lines = trace.map(trace::lines).unwrap_or_default();
+    if lines.is_empty() {
+        return format!(
+            "The response has no trace.\nAdd {}={} to the parameters, up to 9 for more details.",
+            trace::TRACE_LEVEL,
+            trace::DEFAULT_LEVEL
+        );
+    }
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let indent = "  ".repeat(line.depth);
+            // The lines of a message stay under its first one
+            let message = line.message.replace('\n', &format!("\n{indent}  "));
+            format!("{indent}{message}")
+        })
+        .collect();
+    lines.join("\n")
 }
 
 /// Text of a JSON value, without quotes for strings.
@@ -526,7 +582,7 @@ mod test {
     #[test]
     fn test_the_view_of_other_results() {
         let outcome = with_features();
-        let mut view = ResultsView::features_of(0);
+        let mut view = ResultsView::showing(Detail::Features, 0);
         view.update(ResultsMsg::ToggleZeros, Some(&outcome));
         view.update(ResultsMsg::ToggleOrder, Some(&outcome));
         view.update(ResultsMsg::ScrollDown, Some(&outcome));
@@ -544,9 +600,75 @@ mod test {
         assert!(raw.for_other_results().is_raw());
     }
 
+    fn traced() -> SearchOutcome {
+        let response = json!({
+            "trace": {"children": [
+                {"message": "Using query profile 'default'"},
+                {"children": [
+                    {"message": "Query tree: WEAKAND{\n  WORD{\"vespa\"}\n}\n"},
+                    {"message": [{"distribution-key": 0, "duration_ms": 0.3}]}
+                ]},
+                {"message": "Query time: 3 ms"}
+            ]},
+            "root": {
+                "relevance": 1.0,
+                "fields": {"totalCount": 1},
+                "children": [{"id": "id:doc:doc::1", "relevance": 1.0}]
+            }
+        });
+        SearchOutcome {
+            response: serde_json::from_value(response).unwrap(),
+            elapsed: Duration::from_millis(5),
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn test_the_trace() {
+        let outcome = traced();
+        let mut view = ResultsView::default();
+        view.update(ResultsMsg::ToggleTrace, Some(&outcome));
+        assert_eq!(view.detail_shown(), Detail::Trace);
+        assert_eq!(
+            view.detail(&outcome),
+            "Using query profile 'default'\n  \
+             Query tree: WEAKAND{\n      WORD{\"vespa\"}\n    }\n  \
+             [{\"distribution-key\":0,\"duration_ms\":0.3}]\n\
+             Query time: 3 ms"
+        );
+        // The features replace it, and the trace toggles back to the fields
+        view.update(ResultsMsg::ToggleFeatures, Some(&outcome));
+        assert!(view.shows_features());
+        view.update(ResultsMsg::ToggleTrace, Some(&outcome));
+        view.update(ResultsMsg::ToggleTrace, Some(&outcome));
+        assert_eq!(view.detail_shown(), Detail::Fields);
+    }
+
+    #[test]
+    fn test_response_without_trace() {
+        let view = ResultsView::showing(Detail::Trace, 0);
+        assert!(
+            view.detail(&outcome())
+                .starts_with("The response has no trace.")
+        );
+    }
+
+    #[test]
+    fn test_render_the_trace() {
+        let search = SearchState::Done(Arc::new(traced()));
+        let mut terminal = Terminal::new(TestBackend::new(60, 9)).unwrap();
+        terminal
+            .draw(|frame| {
+                let view = ResultsView::showing(Detail::Trace, 0);
+                render(&search, &view, frame, frame.area(), true);
+            })
+            .unwrap();
+        assert_snapshot!(terminal.backend());
+    }
+
     #[test]
     fn test_hit_without_features() {
-        let view = ResultsView::features_of(1);
+        let view = ResultsView::showing(Detail::Features, 1);
         assert_eq!(view.selected(), 1);
         assert!(
             view.detail(&outcome())
@@ -560,7 +682,7 @@ mod test {
         let mut terminal = Terminal::new(TestBackend::new(80, 9)).unwrap();
         terminal
             .draw(|frame| {
-                let view = ResultsView::features_of(0);
+                let view = ResultsView::showing(Detail::Features, 0);
                 render(&search, &view, frame, frame.area(), true);
             })
             .unwrap();

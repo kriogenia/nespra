@@ -28,6 +28,7 @@ lazygit, lazydocker and k9s. It works with self-hosted Vespa and with Vespa Clou
 - Write YQL queries with their parameters and run them, then browse the hits and their
   fields, page by page, or the raw JSON response.
 - Ranking features of each hit, to see why it ranks where it does.
+- Trace of the search, to see how Vespa parsed, transformed and ran the query.
 - History of the queries run against each target, and queries saved by name.
 - Several targets, switched without leaving the application.
 - Health of the target in the status bar, checked every 5 seconds, and an info panel
@@ -116,6 +117,7 @@ Press `?` to see the keys available at any moment. The footer shows the most use
 | `f` | Toggle the ranking features of the hit, searching them again with `ranking.listFeatures` if needed |
 | `z` | Show / hide the features with a value of zero, hidden by default |
 | `o` | Sort the features by name or by value, the highest first |
+| `t` | Toggle the trace of the search, searching it again with `trace.level=3` if needed |
 | `]` / `[` | Search the next / previous page of the results |
 | `T` | Pick a target |
 | `H` | Pick a query from the history of the target |
